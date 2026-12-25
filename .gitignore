@@ -1,0 +1,9 @@
+/bin/
+/obj/
+/work/
+.vs/
+*.user
+*.suo
+*.pfx
+*.key
+notes.json*
