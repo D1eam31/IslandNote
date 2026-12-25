@@ -1,0 +1,556 @@
+"""IslandNote for Windows. Standalone Python/Tk implementation, standard library only."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+import tkinter as tk
+from tkinter import messagebox
+from urllib.parse import urlsplit
+import webbrowser
+import winreg
+
+
+BG, FG, SUB = "#121418", "#f2f5f8", "#acb5c0"
+ACCENT, TINT, HOVER, EDGE = "#87e6c5", "#203b34", "#313941", "#30353d"
+KEY = "#010203"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "IslandNote-Python"
+
+
+def startup_command():
+    python = Path(sys.executable).with_name("pythonw.exe")
+    return f'"{python}" "{Path(__file__).resolve()}"'
+
+
+def autostart():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return winreg.QueryValueEx(key, RUN_NAME)[0] == startup_command()
+    except OSError:
+        return False
+
+
+PREFIX = re.compile(r"(?<![a-z0-9_@./%+\\-])(?:https?://|www\.)", re.I)
+STOP = re.compile(r"[\s\x00-\x1f\x7f<>\"'\x60\\，。！？、；：‘’“”《》〈〉（）【】「」『』…—\u200b-\u200f\ufeff]")
+
+
+def links(text):
+    """Yield offsets and validated web targets, keeping balanced brackets in paths."""
+    pos = 0
+    while match := PREFIX.search(text, pos):
+        start, pos = match.span()
+        stop = STOP.search(text, pos)
+        end = stop.start() if stop else len(text)
+        counts = {"(": 0, "[": 0, "{": 0}
+        pairs = {")": "(", "]": "[", "}": "{"}
+        while pos < end:
+            char = text[pos]
+            if char in counts:
+                counts[char] += 1
+            elif char in pairs:
+                key = pairs[char]
+                if not counts[key]:
+                    break
+                counts[key] -= 1
+            pos += 1
+        raw = text[start:pos].rstrip(".,;:?!")
+        if len(raw) <= len(match.group()) or len(raw) > 32768:
+            continue
+        url = "https://" + raw if raw.lower().startswith("www.") else raw
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                continue
+            if parsed.port is not None and not 1 <= parsed.port <= 65535:
+                continue
+        except ValueError:
+            continue
+        yield start, start + len(raw), url
+
+
+def blank():
+    return {"title": "", "body": "", "offset": 0.0}
+
+
+def load(path):
+    if not path.exists():
+        return [blank()], 0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("notes"), list) or not data["notes"]:
+        raise ValueError("便签列表无效")
+    for note in data["notes"]:
+        if not isinstance(note, dict) or not all(isinstance(note.get(k), str) for k in ("title", "body")):
+            raise ValueError("便签内容无效")
+        offset = note.get("offset", 0)
+        note["offset"] = offset if isinstance(offset, (int, float)) and 0 <= offset <= 1 else 0
+    i = data.get("selected", 0)
+    return data["notes"], i if isinstance(i, int) and 0 <= i < len(data["notes"]) else 0
+
+
+def save(path, notes, selected):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump({"notes": notes, "selected": selected}, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class Island:
+    def __init__(self, root, path):
+        self.root, self.path = root, path
+        self.notes, self.i = load(path)
+        self.scale = max(1, root.winfo_fpixels("1i") / 96)
+        self.width = min(self.px(472), root.winfo_screenwidth() - 12)
+        self.height = min(self.px(372), root.winfo_screenheight() - 24)
+        self.small = self.px(168), self.px(34)
+        self.open = self.editing = self.pinned = self.busy = False
+        self.dirty = self.error = False
+        self.hover_job = self.leave_job = self.anim_job = self.save_job = self.toast_job = None
+        self.progress = 0.0
+        self.title = tk.StringVar(root)
+        self.title.trace_add("write", self.changed)
+        root.title("便签岛 · IslandNote")
+        root.overrideredirect(True)
+        root.configure(bg=KEY)
+        root.attributes("-topmost", True)
+        root.attributes("-transparentcolor", KEY)
+        self.canvas = tk.Canvas(root, bg=KEY, bd=0, highlightthickness=0, cursor="hand2")
+        self.canvas.pack(fill="both", expand=True)
+        self.card = tk.Frame(root, bg=BG)
+        self.draw(0)
+        self.build()
+        self.read()
+        self.canvas.bind("<Button-1>", lambda e: self.expand())
+        root.bind("<Enter>", self.enter)
+        root.bind("<Leave>", self.leave)
+        root.bind("<Control-Return>", lambda e: self.finish())
+        root.bind("<Control-n>", lambda e: self.new())
+        root.bind("<Control-Tab>", lambda e: self.step(1))
+        root.bind("<Escape>", lambda e: self.finish() if self.editing else self.collapse(True))
+        root.bind("<Alt-F4>", lambda e: self.close())
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+    @property
+    def note(self):
+        return self.notes[self.i]
+
+    def px(self, n):
+        return round(self.scale * n)
+
+    def font(self, n, bold=False):
+        return ("Microsoft YaHei UI", -self.px(n), "bold" if bold else "normal")
+
+    def caption(self, limit):
+        text = self.note["title"].strip() or "随手记"
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    def draw(self, progress):
+        self.progress = progress
+        w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
+        self.root.geometry(f"{w}x{h}+{(self.root.winfo_screenwidth() - w) // 2}+0")
+        c = self.canvas
+        c.delete("all")
+        r = min(self.px(23), h // 2)
+        c.create_polygon(0, r, 0, 0, r, 0, w-r, 0, w, 0, w, r,
+                         w, h-r, w, h, w-r, h, r, h, 0, h, 0, h-r,
+                         smooth=True, splinesteps=24, fill=BG)
+        if not progress:
+            p = self.px
+            c.create_oval(p(14), p(13), p(22), p(21), fill=ACCENT, outline="")
+            c.create_text(w/2, h/2, text=self.caption(8), font=self.font(13, True), fill=FG)
+            c.create_line(w-p(24), p(15), w-p(20), p(19), w-p(16), p(15), fill=SUB, width=p(1.5))
+
+    def animate(self, opening):
+        self.cancel("anim_job")
+        start, initial, target = time.monotonic(), self.progress, int(opening)
+        self.card.place_forget()
+
+        def frame():
+            self.anim_job = None
+            t = min(1.0, (time.monotonic() - start) / .16)
+            self.draw(target if t == 1 else initial + (target - initial) * (1 - (1-t)**3))
+            if t < 1:
+                self.anim_job = self.root.after(14, frame)
+            elif opening:
+                self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
+                                height=self.height-self.px(18))
+                self.root.after_idle(self.restore)
+                self.leave()
+        frame()
+
+    def cancel(self, attr):
+        job = getattr(self, attr)
+        if job is not None:
+            self.root.after_cancel(job)
+            setattr(self, attr, None)
+
+    def inside(self):
+        x, y = self.root.winfo_pointerxy()
+        return (0 <= x-self.root.winfo_rootx() < self.root.winfo_width() and
+                0 <= y-self.root.winfo_rooty() < self.root.winfo_height())
+
+    def enter(self, event=None):
+        self.cancel("leave_job")
+        if not self.open and self.hover_job is None:
+            self.hover_job = self.root.after(100, self.expand)
+
+    def leave(self, event=None):
+        if self.inside():
+            return
+        self.cancel("hover_job")
+        if self.open and not self.pinned and not self.busy and self.leave_job is None:
+            self.leave_job = self.root.after(350, self.collapse)
+
+    def expand(self):
+        self.cancel("hover_job")
+        if not self.open:
+            self.open = True
+            self.animate(True)
+
+    def collapse(self, force=False):
+        self.cancel("leave_job")
+        if not self.open or (not force and (self.inside() or self.pinned or self.busy)):
+            return
+        if force and self.pinned:
+            self.pin()
+        if not self.editing:
+            self.remember()
+        self.finish()
+        self.open = False
+        self.animate(False)
+
+    def build(self):
+        p = self.px
+        self.card.columnconfigure(0, weight=1)
+        self.card.rowconfigure(2, weight=1)
+        top = tk.Frame(self.card, bg=BG)
+        top.grid(row=0, sticky="ew", pady=(0, p(7)))
+        bottom = tk.Frame(self.card, bg=BG)
+        bottom.grid(row=4, sticky="ew", pady=(p(8), 0))
+        for row in (1, 3):
+            tk.Frame(self.card, bg=EDGE, height=p(1)).grid(row=row, sticky="ew")
+
+        def button(frame, text, action, side="left", accent=False):
+            bg = TINT if accent else BG
+            b = tk.Label(frame, text=text, cursor="hand2", font=self.font(13, accent),
+                         padx=p(9), pady=p(6), bg=bg, fg=ACCENT if accent else FG)
+            b.bind("<Enter>", lambda e: b.configure(bg=HOVER))
+            b.bind("<Leave>", lambda e: b.configure(bg=bg))
+            b.bind("<Button-1>", lambda e: action())
+            if side:
+                b.pack(side=side)
+            return b
+
+        button(top, "•••", self.menu, "right")
+        button(top, "＋", self.new, "right")
+        self.pin_button = button(top, "固定", self.pin, "right")
+        tk.Label(top, text="●", fg=ACCENT, bg=BG, font=self.font(11)).pack(side="left")
+        self.heading = tk.Label(top, font=self.font(16, True), fg=FG, bg=BG, anchor="w", cursor="hand2")
+        self.heading.bind("<Button-1>", lambda e: self.edit(True))
+        self.entry = tk.Entry(top, font=self.font(16, True), fg=FG, bg=BG, bd=0, insertbackground=ACCENT,
+                              textvariable=self.title, selectbackground=TINT)
+        self.entry.bind("<Return>", lambda e: self.body.focus_set())
+        self.content = tk.Frame(self.card, bg=BG)
+        self.content.grid(row=2, sticky="nsew", pady=p(10))
+        self.content.columnconfigure(0, weight=1)
+        self.content.rowconfigure(0, weight=1)
+        self.bar = tk.Canvas(self.content, width=p(8), bg=BG, highlightthickness=0, cursor="hand2")
+        self.bar.grid(row=0, column=1, sticky="ns")
+        self.bar.bind("<Configure>", lambda e: self.scrolled(*self.body.yview()))
+        for action in ("<Button-1>", "<B1-Motion>"):
+            self.bar.bind(action, lambda e: self.body.yview_moveto(e.y / self.bar.winfo_height()))
+        self.body = tk.Text(self.content, font=self.font(15), bg=BG, fg=FG, cursor="xterm",
+                            bd=0, height=1, width=1, wrap="char", spacing1=p(3), spacing2=p(5),
+                            spacing3=p(3), padx=p(3), insertbackground=ACCENT, selectbackground=TINT,
+                            highlightthickness=0, undo=True, maxundo=100, yscrollcommand=self.scrolled)
+        self.body.tag_configure("link", foreground=ACCENT, underline=True)
+        self.body.tag_bind("link", "<Enter>", lambda e: self.body.configure(cursor="hand2"))
+        self.body.tag_bind("link", "<Leave>", lambda e: self.body.configure(cursor="xterm"))
+        self.body.tag_bind("link", "<Button-1>", self.click_link)
+        self.body.bind("<Control-Return>", lambda e: self.finish())
+        self.body.bind("<Control-Tab>", lambda e: self.step(1))
+        self.body.bind("<<Modified>>", self.modified)
+        self.body.bind("<<Paste>>", lambda e: None if self.editing else self.paste())
+        self.empty = tk.Frame(self.content, bg=BG)
+        tk.Label(self.empty, text="把常看的内容放在这里", font=self.font(17, True), bg=BG, fg=FG).pack()
+        tk.Label(self.empty, text="移入展开，移开收起。点击网址即可打开。", font=self.font(13),
+                 bg=BG, fg=SUB).pack(pady=(p(6), p(18)))
+        button(self.empty, "  粘贴剪贴板文字  ", self.paste, None, True).pack()
+        button(bottom, "‹", lambda: self.step(-1))
+        self.index = tk.Label(bottom, font=self.font(12), bg=BG, fg=SUB)
+        self.index.pack(side="left")
+        button(bottom, "›", lambda: self.step(1))
+        self.edit_button = button(bottom, " 编辑 ", lambda: self.finish() if self.editing else self.edit(),
+                                  "right", True)
+        button(bottom, "复制", self.copy, "right")
+        self.status = tk.Label(bottom, fg=SUB, bg=BG, font=self.font(12), anchor="w")
+        self.status.pack(side="left", fill="x", expand=True, padx=p(9))
+        self.popup = tk.Menu(self.root, tearoff=False, font=self.font(13))
+        self.popup.add_command(label="重命名", command=lambda: self.edit(True))
+        self.popup.add_command(label="从剪贴板新建", command=self.paste)
+        self.popup.add_command(label="删除当前便签…", command=self.delete)
+        self.popup.add_separator()
+        self.startup = tk.BooleanVar(self.root)
+        self.popup.add_checkbutton(label="开机启动", variable=self.startup, command=self.set_startup)
+        self.popup.add_command(label="退出便签岛", command=lambda: self.root.after_idle(self.close))
+
+    def set_startup(self):
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                if self.startup.get():
+                    winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, startup_command())
+                else:
+                    winreg.DeleteValue(key, RUN_NAME)
+            self.toast("已开启开机启动" if self.startup.get() else "已关闭开机启动")
+        except OSError:
+            self.startup.set(autostart())
+            self.toast("无法更改开机启动")
+
+    def scrolled(self, a, b):
+        a, b = float(a), float(b)
+        self.bar.delete("all")
+        if b - a < .999:
+            h = self.bar.winfo_height()
+            self.bar.create_rectangle(2, a*h, self.px(6), max(b*h, a*h+6), outline="", fill="#555d69")
+
+    def restore(self):
+        if not self.editing:
+            self.body.yview_moveto(self.note["offset"])
+
+    def remember(self):
+        if not self.editing and self.body.winfo_ismapped():
+            value = self.body.yview()[0]
+            if value != self.note["offset"]:
+                self.note["offset"] = value
+                self.changed()
+
+    def read(self):
+        self.editing = False
+        self.title.set(self.note["title"])
+        self.entry.pack_forget()
+        self.heading.configure(text=self.caption(15))
+        self.heading.pack(side="left", fill="x", expand=True, padx=self.px(7))
+        self.index.configure(text=f"{self.i+1} / {len(self.notes)}")
+        self.edit_button.configure(text=" 编辑 ")
+        text = self.note["body"]
+        self.body.configure(state="normal", cursor="xterm")
+        self.body.delete("1.0", "end")
+        self.body.insert("1.0", text)
+        self.body.edit_reset()
+        self.body.edit_modified(False)
+        self.targets = {}
+        for a, b, url in links(text):
+            start = self.body.index(f"1.0+{a}c")
+            self.body.tag_add("link", start, f"1.0+{b}c")
+            self.targets[start] = url
+        self.body.configure(state="disabled")
+        if text:
+            self.empty.grid_remove()
+            self.body.grid(row=0, column=0, sticky="nsew")
+            self.root.after_idle(self.restore)
+        else:
+            self.body.grid_remove()
+            self.empty.grid(row=0, column=0)
+        self.update_status()
+
+    def click_link(self, event):
+        idx = self.body.index(f"@{event.x},{event.y}")
+        span = self.body.tag_prevrange("link", f"{idx}+1c")
+        if span and self.body.compare(idx, "<", span[1]) and span[0] in self.targets:
+            try:
+                if not webbrowser.open(self.targets[span[0]]):
+                    self.toast("请检查默认浏览器")
+            except (webbrowser.Error, OSError):
+                self.toast("无法打开网页")
+        return "break"
+
+    def edit(self, heading=False):
+        if not self.editing:
+            self.remember()
+            self.editing = True
+            self.heading.pack_forget()
+            self.entry.pack(side="left", fill="x", expand=True, padx=self.px(7))
+            self.empty.grid_remove()
+            self.body.grid(row=0, column=0, sticky="nsew")
+            self.body.configure(state="normal")
+            self.body.tag_remove("link", "1.0", "end")
+            self.body.mark_set("insert", "end-1c")
+            self.edit_button.configure(text=" 完成 ")
+            self.update_status()
+        if heading:
+            self.entry.focus_force()
+            self.entry.select_range(0, "end")
+        else:
+            self.body.focus_force()
+
+    def modified(self, event=None):
+        if self.body.edit_modified():
+            self.body.edit_modified(False)
+            if self.editing:
+                self.changed()
+
+    def snapshot(self):
+        if self.editing:
+            text = self.body.get("1.0", "end-1c")
+            title = self.title.get().strip()
+            if text != self.note["body"]:
+                self.note.update(body=text, offset=0.0)
+                self.dirty = True
+            if title != self.note["title"]:
+                self.note["title"] = title
+                self.dirty = True
+
+    def finish(self):
+        self.flush()
+        if self.editing:
+            self.read()
+        return "break"
+
+    def changed(self, *args):
+        if args and not self.editing:
+            return
+        self.dirty = True
+        self.cancel("save_job")
+        self.save_job = self.root.after(360, self.flush)
+        self.update_status()
+
+    def flush(self):
+        self.cancel("save_job")
+        self.snapshot()
+        if self.dirty:
+            try:
+                save(self.path, self.notes, self.i)
+                self.dirty = self.error = False
+            except (OSError, ValueError):
+                self.error = True
+        self.update_status()
+
+    def update_status(self):
+        self.cancel("toast_job")
+        msg = "仅保存在本机"
+        if self.editing:
+            msg = "正在保存…" if self.dirty else "本地自动保存"
+        elif self.note["body"]:
+            msg = f"{len(self.note['body'])} 字符"
+            if self.targets:
+                msg += f"  ·  {len(self.targets)} 个链接"
+        self.status.configure(text="保存失败，请检查磁盘" if self.error else msg)
+
+    def toast(self, msg):
+        if not self.error:
+            self.cancel("toast_job")
+            self.status.configure(text=msg)
+            self.toast_job = self.root.after(1800, self.update_status)
+
+    def pin(self):
+        self.pinned = not self.pinned
+        self.pin_button.configure(text="已固定" if self.pinned else "固定", fg=ACCENT if self.pinned else FG)
+        if not self.pinned:
+            self.leave()
+
+    def step(self, direction):
+        self.remember()
+        self.snapshot()
+        self.i = (self.i + direction) % len(self.notes)
+        self.read()
+        self.changed()
+        return "break"
+
+    def new(self):
+        self.notes.append(blank())
+        self.step(len(self.notes) - 1 - self.i)
+        self.edit()
+        return "break"
+
+    def delete(self):
+        self.busy = True
+        self.snapshot()
+        if messagebox.askyesno("删除便签", "确定删除当前便签及正文吗？", default="no", parent=self.root):
+            self.notes.pop(self.i)
+            if not self.notes:
+                self.notes.append(blank())
+            self.i = min(self.i, len(self.notes)-1)
+            self.read()
+            self.changed()
+        self.busy = False
+        self.leave()
+
+    def paste(self):
+        try:
+            text = self.root.clipboard_get().replace("\r\n", "\n")
+        except tk.TclError:
+            text = ""
+        if not text.strip():
+            self.toast("请先复制文字")
+            return "break"
+        self.remember()
+        self.snapshot()
+        if self.note["body"]:
+            self.notes.append(blank())
+            self.i = len(self.notes) - 1
+        self.note.update(body=text, offset=0.0)
+        self.read()
+        self.changed()
+        self.flush()
+        return "break"
+
+    def copy(self):
+        self.snapshot()
+        if self.note["body"]:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(self.note["body"])
+                self.toast("已复制全文")
+            except tk.TclError:
+                self.toast("暂时无法复制")
+
+    def menu(self):
+        self.startup.set(autostart())
+        self.busy = True
+        try:
+            self.popup.tk_popup(*self.root.winfo_pointerxy())
+        finally:
+            self.busy = False
+            self.leave()
+
+    def close(self):
+        self.remember()
+        self.flush()
+        if self.error and not messagebox.askyesno("保存失败", "仍有更改未写入磁盘，确认退出吗？",
+                                                  default="no", parent=self.root):
+            return
+        self.root.destroy()
+
+
+def main():
+    import msvcrt
+    root = tk.Tk()
+    root.withdraw()
+    folder = Path(os.environ["LOCALAPPDATA"]) / "IslandNote-Python"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "instance.lock").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                messagebox.showinfo("便签岛", "便签岛已启动。请把鼠标移到主屏幕顶部中间。")
+                return
+            island = Island(root, folder / "notes.json")
+            root.deiconify()
+            root.mainloop()
+    except (OSError, ValueError, tk.TclError) as exc:
+        messagebox.showerror("便签岛", f"无法打开便签。原有数据保留在 {folder}\n{exc}")
+
+
+if __name__ == "__main__":
+    main()
