@@ -1,0 +1,67 @@
+using System;
+using System.IO;
+
+namespace IslandNote
+{
+    internal static class StorageTests
+    {
+        private static void Check(bool condition, string reason)
+        {
+            if (!condition) throw new Exception("Storage: " + reason);
+        }
+
+        public static void Run()
+        {
+            string folder = Path.GetFullPath(Path.Combine("work", "test-notes-" + Guid.NewGuid().ToString("N")));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                string main = Path.Combine(folder, "notes.json");
+                string backup = main + ".bak";
+                var store = new Storage(folder);
+                var book = store.Load();
+                Check(book.Notes.Count == 1 && book.Notes[0].Body == "" &&
+                    book.Notes[0].Title == "" && book.Position == .5, "empty defaults");
+
+                string body = "微信 👋\r\n\0\u001f\"\\\t" + new string('字', 200000);
+                book.Notes[0].Body = body;
+                book.Notes.Add(new Note { Title = "网页", Body = "https://example.org", Offset = 42.5 });
+                book.Selected = 1;
+                book.Position = .875;
+                store.Save(book);
+                book = new Storage(folder).Load();
+                Check(book.Selected == 1 && book.Position == .875 && book.Notes.Count == 2, "selection");
+                Check(book.Notes[0].Body == body && book.Notes[1].Title == "网页" &&
+                    book.Notes[1].Offset == 42.5, "text and offset round trip");
+
+                book.Notes[0].Body = "previous";
+                store.Save(book);
+                book.Notes[0].Body = "current";
+                store.Save(book);
+                Check(store.Load().Notes[0].Body == "current", "latest revision");
+                File.WriteAllText(main, "{");
+                book = store.Load();
+                Check(book.Notes[0].Body == "previous", "restore previous revision");
+                Check(File.ReadAllText(store.RecoveryPath) == "{", "keep corrupted original");
+                Check(new Storage(folder).Load().Notes[0].Body == "previous", "backup-only restart");
+                store.Save(book);
+                Check(File.Exists(main) && File.Exists(backup), "safe post-recovery save");
+
+                File.WriteAllText(main, "{\"Notes\":[]}");
+                File.WriteAllText(backup, "{}");
+                try { store.Load(); throw new Exception("Accepted two invalid files"); }
+                catch (InvalidDataException) { }
+                try { store.Save(book); throw new Exception("Saved after failed load"); }
+                catch (InvalidOperationException) { }
+                Check(File.ReadAllText(main) == "{\"Notes\":[]}" && File.ReadAllText(backup) == "{}",
+                    "keep both invalid files untouched");
+                Check(Directory.GetFiles(folder, "*.tmp").Length == 0, "no abandoned writes");
+            }
+            finally
+            {
+                foreach (string file in Directory.GetFiles(folder)) File.Delete(file);
+                Directory.Delete(folder);
+            }
+        }
+    }
+}
