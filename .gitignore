@@ -7,3 +7,6 @@
 *.pfx
 *.key
 notes.json*
+__pycache__/
+*.pyc
+*.lnk

@@ -34,6 +34,8 @@ namespace IslandNote
                 "https://example.com/wiki/Test_(1)", "http://[::1]:8080/");
             const string article = "https://mp.weixin.qq.com/s?__biz=MzA==&mid=1&idx=2&sn=a%3Db#wechat_redirect";
             Check("【" + article + "】\n" + article, article, article);
+            Check("https://example.org?q=1,2&lang=zh, www.example.org/page;",
+                "https://example.org?q=1,2&lang=zh", "www.example.org/page");
             Check("www.example.org\u200b参考资料 → HTTPS://example.org:443/path?",
                 "www.example.org", "HTTPS://example.org:443/path");
             Check("javascript:alert(1) data:text/plain,x ftp://www.example.com file:///C:/www.example.com");
