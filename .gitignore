@@ -7,6 +7,9 @@
 *.pfx
 *.key
 notes.json*
+notes-*.json
+damaged-*.json
+migration-original.json
 __pycache__/
 *.pyc
 *.lnk

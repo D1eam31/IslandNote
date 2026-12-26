@@ -1,5 +1,7 @@
 """IslandNote for Windows. Python/Tk and a local backup module, standard library only."""
 from datetime import datetime, timedelta
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,29 @@ ACCENT, TINT, HOVER, EDGE = "#87e6c5", "#203b34", "#313941", "#30353d"
 KEY = "#010203"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "IslandNote-Python"
+
+# The dwell plus opening animation takes about 0.4 s. No visible window is
+# needed at the edge: Tk can still query the pointer when the root is withdrawn.
+EDGE_HEIGHT = 3
+POLL_MS = 28
+DWELL_MS = 310
+OPEN_MS = 85
+LEAVE_MS = 300
+
+# The Tk transparent-color window is layered on Windows. The preview should
+# neither accept focus nor intercept a click intended for a browser tab below.
+GWL_EXSTYLE = -20
+PREVIEW_FLAGS = 0x00000020 | 0x08000000  # WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+SW_SHOWNOACTIVATE = 4
+user32 = ctypes.WinDLL("user32")
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+user32.SetWindowLongW.restype = wintypes.LONG
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetForegroundWindow.restype = wintypes.HWND
 
 
 def startup_command():
@@ -122,6 +147,7 @@ def check_data(path, history):
 class Island:
     def __init__(self, root, path, history=None):
         self.root, self.path = root, path
+        root.withdraw()
         self.history = history or path.parent / "backup"
         self.backup_error = False
         self.notes, self.i = load(path)
@@ -129,7 +155,9 @@ class Island:
         self.width = min(self.px(472), root.winfo_screenwidth() - 12)
         self.height = min(self.px(372), root.winfo_screenheight() - 24)
         self.small = self.px(168), self.px(34)
-        self.open = self.editing = self.pinned = self.busy = False
+        self.phase = "hidden"
+        self.wait_for_exit = False
+        self.editing = self.pinned = self.busy = False
         self.dirty = self.error = False
         self.hover_job = self.leave_job = self.anim_job = self.save_job = self.toast_job = None
         self.progress = 0.0
@@ -140,13 +168,21 @@ class Island:
         root.configure(bg=KEY)
         root.attributes("-topmost", True)
         root.attributes("-transparentcolor", KEY)
+        # On Windows, Tk may activate its newly created borderless wrapper even
+        # while withdrawn. Release that initial activation before receiving input.
+        root.update_idletasks()
+        self.hwnd = user32.GetAncestor(root.winfo_id(), 2)  # GA_ROOT
+        self.preview_style(True)
+        if user32.GetForegroundWindow() == self.hwnd:
+            root.attributes("-alpha", 0)
+            user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+            root.withdraw()
+            root.attributes("-alpha", 1)
         self.canvas = tk.Canvas(root, bg=KEY, bd=0, highlightthickness=0, cursor="hand2")
         self.canvas.pack(fill="both", expand=True)
         self.card = tk.Frame(root, bg=BG)
-        self.draw(0)
         self.build()
         self.read()
-        self.canvas.bind("<Button-1>", lambda e: self.expand())
         root.bind("<Enter>", self.enter)
         root.bind("<Leave>", self.leave)
         root.bind("<Control-Return>", lambda e: self.finish())
@@ -156,6 +192,14 @@ class Island:
         root.bind("<Alt-F4>", lambda e: self.close())
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.hourly_backup()
+        self.pointer_job = root.after(POLL_MS, self.watch_pointer)
+        root.bind("<Destroy>", self.stop_jobs, add="+")
+
+    def stop_jobs(self, event):
+        if event.widget is self.root:
+            for job in ("pointer_job", "backup_job", "hover_job", "leave_job",
+                        "anim_job", "save_job", "toast_job"):
+                self.cancel(job)
 
     def save_version(self, force=False):
         try:
@@ -172,7 +216,8 @@ class Island:
         self.save_version()
         now = datetime.now()
         next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-        self.root.after(int((next_hour - now).total_seconds() * 1000) + 1000, self.hourly_backup)
+        delay = int((next_hour - now).total_seconds() * 1000) + 1000
+        self.backup_job = self.root.after(delay, self.hourly_backup)
 
     def manual_backup(self):
         self.remember()
@@ -222,6 +267,10 @@ class Island:
     def note(self):
         return self.notes[self.i]
 
+    @property
+    def open(self):
+        return self.phase == "open"
+
     def px(self, n):
         return round(self.scale * n)
 
@@ -255,7 +304,7 @@ class Island:
 
         def frame():
             self.anim_job = None
-            t = min(1.0, (time.monotonic() - start) / .16)
+            t = min(1.0, (time.monotonic() - start) * 1000 / OPEN_MS)
             self.draw(target if t == 1 else initial + (target - initial) * (1 - (1-t)**3))
             if t < 1:
                 self.anim_job = self.root.after(14, frame)
@@ -264,6 +313,8 @@ class Island:
                                 height=self.height-self.px(18))
                 self.root.after_idle(self.restore)
                 self.leave()
+            else:
+                self.hide()
         frame()
 
     def cancel(self, attr):
@@ -277,26 +328,72 @@ class Island:
         return (0 <= x-self.root.winfo_rootx() < self.root.winfo_width() and
                 0 <= y-self.root.winfo_rooty() < self.root.winfo_height())
 
+    def at_top(self):
+        x, y = self.root.winfo_pointerxy()
+        left = (self.root.winfo_screenwidth() - self.small[0]) // 2
+        return left <= x < left + self.small[0] and 0 <= y < self.px(EDGE_HEIGHT)
+
+    def preview_style(self, enabled):
+        style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+        updated = style | PREVIEW_FLAGS if enabled else style & ~PREVIEW_FLAGS
+        if updated != style:
+            user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, updated)
+
+    def watch_pointer(self):
+        # A leave event can be missed during a resize, popup or drag. Recheck
+        # the actual pointer, including at the transparent corners of the pill.
+        if self.phase == "hidden":
+            if not self.at_top():
+                self.wait_for_exit = False
+            elif not self.wait_for_exit:
+                self.phase = "preview"
+                self.draw(0)
+                self.root.update_idletasks()
+                self.preview_style(True)
+                user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+                self.hover_job = self.root.after(DWELL_MS, self.expand)
+        elif self.phase in ("preview", "open"):
+            if self.inside():
+                self.enter()
+            else:
+                self.leave()
+        self.pointer_job = self.root.after(POLL_MS, self.watch_pointer)
+
+    def hide(self):
+        self.cancel("hover_job")
+        self.cancel("leave_job")
+        self.phase = "hidden"
+        self.root.withdraw()
+
     def enter(self, event=None):
         self.cancel("leave_job")
-        if not self.open and self.hover_job is None:
-            self.hover_job = self.root.after(100, self.expand)
 
     def leave(self, event=None):
         if self.inside():
             return
-        self.cancel("hover_job")
-        if self.open and not self.pinned and not self.busy and self.leave_job is None:
-            self.leave_job = self.root.after(350, self.collapse)
+        if self.phase == "preview":
+            self.hide()
+        elif self.open and not self.pinned and not self.busy and self.leave_job is None:
+            self.leave_job = self.root.after(LEAVE_MS, self.collapse)
 
     def expand(self):
-        self.cancel("hover_job")
-        if not self.open:
-            self.open = True
-            self.animate(True)
+        self.hover_job = None
+        if self.phase != "preview":
+            return
+        if not self.inside():
+            self.hide()
+            return
+        self.phase = "open"
+        self.preview_style(False)
+        self.animate(True)
 
     def collapse(self, force=False):
         self.cancel("leave_job")
+        if force:
+            self.wait_for_exit = self.at_top()
+            if self.phase == "preview":
+                self.hide()
+                return
         if not self.open or (not force and (self.inside() or self.pinned or self.busy)):
             return
         if force and self.pinned:
@@ -304,7 +401,8 @@ class Island:
         if not self.editing:
             self.remember()
         self.finish()
-        self.open = False
+        self.phase = "closing"
+        self.preview_style(True)
         self.animate(False)
 
     def build(self):
@@ -361,7 +459,7 @@ class Island:
         self.body.bind("<<Paste>>", lambda e: None if self.editing else self.paste())
         self.empty = tk.Frame(self.content, bg=BG)
         tk.Label(self.empty, text="把常看的内容放在这里", font=self.font(17, True), bg=BG, fg=FG).pack()
-        tk.Label(self.empty, text="移入展开，移开收起。点击网址即可打开。", font=self.font(13),
+        tk.Label(self.empty, text="主屏顶部正中悬停约 0.4 秒展开，移开隐藏。", font=self.font(13),
                  bg=BG, fg=SUB).pack(pady=(p(6), p(18)))
         button(self.empty, "  粘贴剪贴板文字  ", self.paste, None, True).pack()
         button(bottom, "‹", lambda: self.step(-1))
@@ -638,13 +736,12 @@ def main(home=None):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                messagebox.showinfo("便签岛", "便签岛已启动。请把鼠标移到主屏幕顶部中间。")
+                messagebox.showinfo("便签岛", "便签岛已在运行。请把鼠标移到主屏顶部正中，停留约 0.4 秒。")
                 return
             path = folder / "notes.json"
             if not check_data(path, history):
                 return
             island = Island(root, path, history)
-            root.deiconify()
             root.mainloop()
     except (OSError, ValueError, tk.TclError) as exc:
         messagebox.showerror("便签岛", f"无法打开便签。原有数据保留在 {folder}\n{exc}")

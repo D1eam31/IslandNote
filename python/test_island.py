@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import runpy
 import os
 import sys
+import time
 import tkinter as tk
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,86 @@ load, save = app["load"], app["save"]
 
 
 class NoteTests(unittest.TestCase):
+    def test_top_edge(self):
+        with TemporaryDirectory() as directory:
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            root.withdraw()
+            errors = []
+            root.report_callback_exception = lambda kind, error, tb: errors.append(error)
+            island = Island(root, Path(directory) / "notes.json")
+            # Drive a real Tk window offscreen. No movement of the desktop pointer.
+            geometry = root.geometry
+            root.geometry = lambda size: geometry(size.split("+", 1)[0] + "+5000+5000")
+            center = root.winfo_screenwidth() // 2
+            cursor = [center, island.px(app["EDGE_HEIGHT"])]
+            root.winfo_pointerxy = lambda: tuple(cursor)
+            root.winfo_rootx = lambda: center - root.winfo_width() // 2
+            root.winfo_rooty = lambda: 0
+
+            def pump(ms):
+                done = tk.BooleanVar(root)
+                root.after(ms, lambda: done.set(True))
+                root.wait_variable(done)
+                self.assertEqual(errors, [])
+
+            def flags():
+                window = app["user32"].GetAncestor(root.winfo_id(), 2)
+                return app["user32"].GetWindowLongW(window, -20) & app["PREVIEW_FLAGS"]
+
+            pump(95)
+            self.assertEqual(root.state(), "withdrawn")
+            cursor[:] = [center + island.small[0], 0]
+            pump(95)
+            self.assertFalse(root.winfo_ismapped())
+            cursor[:] = [center, 0]
+            pump(105)
+            self.assertEqual(island.phase, "preview")
+            self.assertTrue(root.winfo_ismapped())
+            self.assertEqual(flags(), app["PREVIEW_FLAGS"])
+            self.assertNotEqual(app["user32"].GetForegroundWindow(), island.hwnd)
+            self.assertFalse(island.card.winfo_ismapped())
+            cursor[1] = island.small[1] + 40
+            pump(370)
+            self.assertEqual(root.state(), "withdrawn")
+            self.assertIsNone(island.hover_job)
+            cursor[1] = 1
+            start = time.monotonic()
+            pump(100)
+            cursor[1] = island.small[1] // 2
+            pump(145)
+            self.assertEqual(island.phase, "preview")
+            while not island.card.winfo_ismapped() and time.monotonic() - start < 1.0:
+                pump(10)
+            elapsed = time.monotonic() - start
+            self.assertTrue(island.open and island.card.winfo_ismapped())
+            self.assertGreaterEqual(elapsed, .30)
+            self.assertLess(elapsed, .59)  # allow for scheduling on busy CI machines
+            self.assertEqual(flags(), 0)
+            self.assertNotEqual(app["user32"].GetForegroundWindow(), island.hwnd)
+            cursor[1] = island.height + 20
+            pump(145)
+            cursor[1] = 15
+            pump(330)
+            self.assertTrue(island.open)
+            cursor[1] = 0
+            island.collapse(True)
+            pump(550)
+            self.assertEqual(root.state(), "withdrawn")
+            cursor[1] = 100
+            pump(90)
+            cursor[1] = 0
+            pump(570)
+            self.assertTrue(island.open)
+            cursor[1] = island.height + 20
+            island.busy = True
+            pump(465)
+            self.assertTrue(island.open)
+            island.busy = False
+            pump(550)
+            self.assertEqual(root.state(), "withdrawn")
+            self.assertEqual(island.phase, "hidden")
+
     @unittest.skipUnless(os.name == "nt", "Windows file lock")
     def test_startup(self):
         with TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
@@ -87,9 +168,6 @@ class NoteTests(unittest.TestCase):
                 island.startup.set(False)
                 island.set_startup()
                 disable.assert_called_once()
-            root.geometry("+5000+5000")
-            root.deiconify()
-
             def pump(ms):
                 end = tk.BooleanVar(root)
                 root.after(ms, lambda: end.set(True))
@@ -99,8 +177,9 @@ class NoteTests(unittest.TestCase):
             original = root.geometry
             root.geometry = lambda size: original(size.split("+", 1)[0] + "+5000+5000")
             island.inside = lambda: True
-            island.enter()
-            pump(350)
+            island.at_top = lambda: True
+            pump(570)
+            island.at_top = lambda: False
             self.assertTrue(island.open)
             self.assertTrue(island.card.winfo_ismapped())
             text = "🙂 查阅 https://example.org/。\r\nwww.test.com\n" + "长文内容。\n" * 300

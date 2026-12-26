@@ -21,7 +21,7 @@ namespace IslandNote
             using (var stream = typeof(Tests).Assembly.GetManifestResourceStream("Island.xaml")
                 ?? File.OpenRead(Path.GetFullPath("src/Island.xaml")))
                 Island.CheckWindow(stream);
-            Console.WriteLine("PASS WPF window, editing, link activation, pin, collapse, scroll and restart");
+            Console.WriteLine("PASS WPF edge dwell, pass-through, editing, links, pin, hide, scroll and restart");
         }
     }
 
@@ -69,10 +69,28 @@ namespace IslandNote
                 w.Topmost = false;
                 w.Show();
                 Pump(90);
-                Expect(w.mini.IsVisible && !w.expanded, "initial capsule");
+                Expect(!w.IsVisible && !w.expanded, "initial window is fully hidden");
+                Point outside = new Point(-10, -10), edge = new Point(w.Width / 2, 1);
+                Point cursor = new Point(w.Width / 2, 10);
+                w.cursorPosition = delegate { return cursor; };
+                Pump(85);
+                Expect(!w.IsVisible, "only the top edge reveals the preview");
+                cursor = edge;
+                Pump(100);
+                Expect(w.mini.IsVisible && !w.expanded, "preview at the edge");
+                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) != 0, "preview passes clicks through");
                 w.Snapshot("work/mini.png");
-                w.Expand();
-                Pump(255);
+                cursor = outside;
+                Pump(400);
+                Expect(!w.IsVisible && !w.expanded, "quick pass cancels the dwell");
+                cursor = edge;
+                Pump(140);
+                cursor = new Point(w.Width / 2, 24);
+                Pump(90);
+                Expect(w.mini.IsVisible && !w.expanded, "shorter than dwell");
+                Pump(300);
+                Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) == 0, "expanded panel accepts clicks");
                 Expect(w.panel.IsVisible && w.Btn("Paste").IsVisible, "empty state");
                 w.Snapshot("work/empty.png");
                 w.ClickButton("Pin");
@@ -104,14 +122,19 @@ namespace IslandNote
                 w.ClickButton("Next");
                 Pump(140);
                 Expect(Math.Abs(w.reader.VerticalOffset - position) < 2, "scroll on switching");
-                w.ScheduleClose();
+                cursor = outside;
                 Pump(410);
                 Expect(w.expanded, "stay open when pinned");
                 w.ClickButton("Pin");
-                Pump(620);
-                Expect(!w.expanded && w.mini.IsVisible, "collapse after pointer leaves");
-                w.Expand();
+                w.menuOpen = true;
+                Pump(410);
+                Expect(w.expanded, "retain while menu is open");
+                w.menuOpen = false;
+                Pump(470);
+                Expect(!w.expanded && !w.IsVisible, "hide after pointer leaves");
+                w.Reveal();
                 Pump(270);
+                Expect(w.IsVisible && w.expanded && w.pinned, "tray reveals and pins");
                 Expect(Math.Abs(w.reader.VerticalOffset - position) < 2, "scroll on reopen");
                 w.Flush();
                 var copy = new Storage(folder).Load();

@@ -1,6 +1,8 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -9,34 +11,84 @@ namespace IslandNote
 {
     internal sealed partial class Island
     {
-        const double SmallWidth = 166, SmallHeight = 38;
-        readonly DispatcherTimer hover = Timer(90), leave = Timer(340);
-        bool expanded, pinned, dragging, menuOpen;
+        const double SmallWidth = 166, SmallHeight = 38, EdgeHeight = 3;
+        readonly DispatcherTimer pointer = Timer(32), hover = Timer(325), leave = Timer(300);
+        bool expanded, pinned, dragging, menuOpen, waitForExit;
+        Func<Point> cursorPosition;
         double grabOffset;
+
+        // The preview is purely visual. Let clicks on underlying browser tabs through
+        // until the dwell has completed. The idle window is hidden completely.
+        const int ExtendedStyle = -20, TransparentStyle = 0x20;
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        static extern int GetStyle(IntPtr window, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        static extern int SetStyle(IntPtr window, int index, int style);
+
+        void PassThrough(bool enabled)
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            int current = GetStyle(hwnd, ExtendedStyle);
+            SetStyle(hwnd, ExtendedStyle, enabled ? current | TransparentStyle : current & ~TransparentStyle);
+        }
+
+        Point PointerInWindow()
+        {
+            var p = System.Windows.Forms.Cursor.Position;
+            var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            Point screen = source.CompositionTarget.TransformFromDevice.Transform(new Point(p.X, p.Y));
+            return new Point(screen.X - Left, screen.Y - Top);
+        }
+
+        bool OverCapsule(Point point, double height)
+        {
+            return point.Y >= 0 && point.Y < height && Math.Abs(point.X - Width / 2) < SmallWidth / 2;
+        }
+
+        void FollowPointer()
+        {
+            if (expanded) { ScheduleClose(); return; }
+            Point point = cursorPosition();
+            if (hover.IsEnabled)
+            {
+                if (!OverCapsule(point, SmallHeight))
+                {
+                    hover.Stop();
+                    Hide();
+                }
+                return;
+            }
+            if (!OverCapsule(point, EdgeHeight)) { waitForExit = false; return; }
+            if (waitForExit) return;
+            PassThrough(true);
+            Show();
+            hover.Start();
+        }
+
+        void StartHidden(object sender, RoutedEventArgs e)
+        {
+            Loaded -= StartHidden;
+            if (!expanded) Hide();
+            hit.Visibility = Visibility.Visible;
+            pointer.Start();
+        }
 
         void SetupMotion()
         {
             PositionWindow();
+            cursorPosition = PointerInWindow;
+            hit.Visibility = Visibility.Collapsed;
+            Loaded += StartHidden;
             SystemParameters.StaticPropertyChanged += SystemChanged;
+            pointer.Tick += delegate { FollowPointer(); };
             hover.Tick += delegate {
                 hover.Stop();
-                if (hit.IsMouseOver) Expand();
+                if (OverCapsule(cursorPosition(), SmallHeight)) Expand();
+                else Hide();
             };
             leave.Tick += delegate {
-                if (pinned || hit.IsMouseOver || !expanded) { leave.Stop(); return; }
-                if (modal || menuOpen || dragging || Mouse.Captured != null) return;
                 leave.Stop();
-                Collapse();
-            };
-            hit.MouseEnter += delegate {
-                leave.Stop();
-                if (!expanded) hover.Start();
-            };
-            hit.MouseLeave += delegate {
-                hover.Stop(); ScheduleClose();
-            };
-            mini.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) {
-                Expand(); e.Handled = true;
+                if (ShouldClose()) Collapse();
             };
             Btn("Pin").Click += delegate { SetPin(!pinned); };
             var handle = Get<FrameworkElement>("Handle");
@@ -80,13 +132,19 @@ namespace IslandNote
         void StopMotion()
         {
             SystemParameters.StaticPropertyChanged -= SystemChanged;
-            hover.Stop(); leave.Stop();
+            pointer.Stop(); hover.Stop(); leave.Stop();
+        }
+
+        bool ShouldClose()
+        {
+            return expanded && !pinned && !modal && !menuOpen && !dragging &&
+                Mouse.Captured == null && !new Rect(0, 0, Width, Height).Contains(cursorPosition());
         }
 
         void ScheduleClose()
         {
-            if (!expanded || pinned || hit.IsMouseOver) return;
-            leave.Stop(); leave.Start();
+            if (!ShouldClose()) leave.Stop();
+            else if (!leave.IsEnabled) leave.Start();
         }
 
         void SetPin(bool value)
@@ -113,7 +171,7 @@ namespace IslandNote
 
         void ResizeIsland(bool open, bool animate)
         {
-            int ms = animate && SystemParameters.ClientAreaAnimation ? (open ? 210 : 165) : 0;
+            int ms = animate && SystemParameters.ClientAreaAnimation ? 120 : 0;
             Animate(hit, WidthProperty, open ? Width : SmallWidth, ms);
             Animate(hit, HeightProperty, open ? Height : SmallHeight, ms);
             mini.Visibility = ShowIf(!open);
@@ -128,6 +186,8 @@ namespace IslandNote
             hover.Stop();
             if (expanded) return;
             expanded = true;
+            PassThrough(false);
+            if (!IsVisible) Show();
             ResizeIsland(true, true);
             RestoreOffset();
             ScheduleClose();
@@ -140,7 +200,9 @@ namespace IslandNote
             expanded = false;
             Finish();
             Flush();
-            ResizeIsland(false, true);
+            waitForExit = OverCapsule(cursorPosition(), EdgeHeight);
+            Hide();
+            ResizeIsland(false, false);
         }
 
         public void Reveal()
