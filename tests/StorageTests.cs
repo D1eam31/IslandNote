@@ -28,11 +28,12 @@ namespace IslandNote
                 var settings = store.LoadSettings(.5);
                 Check(settings.Position == 28.5 && settings.Width == 520 && settings.Height == 380 &&
                     settings.HoverMs == 650 && settings.FontSize == 15 && settings.LineGap == 6 &&
-                    settings.Transparency == 0 && settings.LeaveMs == 300, "pre-upgrade display settings");
-                store.SaveSettings(new DisplaySettings { FontSize = 100, LineGap = 0, Transparency = 90, LeaveMs = 0 });
+                    settings.Transparency == 0 && settings.LeaveMs == 300 && settings.Edge == "top", "pre-upgrade display settings");
+                Check(new DisplaySettings { Edge = "unknown" }.Normalized().Edge == "top", "invalid edge");
+                store.SaveSettings(new DisplaySettings { Edge = "right", FontSize = 100, LineGap = 0, Transparency = 90, LeaveMs = 0 });
                 settings = store.LoadSettings(.5);
                 Check(settings.FontSize == 32 && settings.LineGap == 0 && settings.Transparency == 85 &&
-                    settings.LeaveMs == 0, "display limits and explicit zeros");
+                    settings.LeaveMs == 0 && settings.Edge == "right", "display limits and explicit zeros");
                 settings = new DisplaySettings { FontSize = 0, LineGap = 100, Transparency = -1, LeaveMs = 9000 }.Normalized();
                 Check(settings.FontSize == 11 && settings.LineGap == 24 && settings.Transparency == 0 &&
                     settings.LeaveMs == 5000, "other display limits");

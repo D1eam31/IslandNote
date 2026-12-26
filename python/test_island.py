@@ -177,9 +177,9 @@ class NoteTests(unittest.TestCase):
             original = root.geometry
             root.geometry = lambda size: original(size.split("+", 1)[0] + "+5000+5000")
             island.inside = lambda: True
-            island.at_top = lambda: True
+            island.at_edge = lambda: True
             pump(570)
-            island.at_top = lambda: False
+            island.at_edge = lambda: False
             self.assertTrue(island.open)
             self.assertTrue(island.card.winfo_ismapped())
             text = "🙂 查阅 https://example.org/。\r\nwww.test.com\n" + "长文内容。\n" * 300

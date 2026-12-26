@@ -1,11 +1,14 @@
 """Display preferences and the preview dialog. Never read or write the note document."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import math
 import tkinter as tk
 from tkinter import messagebox
 
 import backup
+
+
+EDGES = {"top": "顶部", "bottom": "底部", "left": "左侧", "right": "右侧"}
 
 
 @dataclass(frozen=True)
@@ -18,10 +21,33 @@ class Display:
     line_gap: int = 6
     transparency: int = 0
     leave_ms: int = 300
+    edge: str = "top"
 
-    def left(self, screen_width, current_width):
-        # Both the capsule and the expanded panel stay on the same relative anchor.
-        return max(0, screen_width - current_width) * self.position // 100
+    @property
+    def vertical(self):
+        return self.edge in ("left", "right")
+
+    def origin(self, area, size):
+        """Anchor the tab, preview and panel to the same fraction of available travel."""
+        left, top, right, bottom = area
+        width, height = size
+        dx, dy = max(0, right-left-width), max(0, bottom-top-height)
+        if self.vertical:
+            return left + (dx if self.edge == "right" else 0), top + dy*self.position//100
+        return left + dx*self.position//100, top + (dy if self.edge == "bottom" else 0)
+
+    def docked(self, area, size, pointer, grab):
+        """Choose the edge by pointer distance, then preserve the panel's along-edge position."""
+        left, top, right, bottom = area
+        x, y = pointer
+        distances = {"top": y-top, "bottom": bottom-1-y, "left": x-left, "right": right-1-x}
+        edge = min(distances, key=lambda key: (distances[key], key != self.edge))
+        if edge in ("left", "right"):
+            offset, travel = y - grab[1] - top, bottom - top - size[1]
+        else:
+            offset, travel = x - grab[0] - left, right - left - size[0]
+        position = max(0, min(100, round(offset*100/travel))) if travel > 0 else self.position
+        return replace(self, position=position, edge=edge)
 
     def save(self, path):
         backup.write_atomic(path, json.dumps(asdict(self), indent=2).encode("utf-8"))
@@ -38,8 +64,11 @@ def limits(width, height):
 def bounded(values, bounds):
     result = {}
     for name, default in asdict(Display()).items():
-        low, high = bounds[name]
         value = values.get(name)
+        if name == "edge":
+            result[name] = value if isinstance(value, str) and value in EDGES else default
+            continue
+        low, high = bounds[name]
         if type(value) is not int:
             value = default
         result[name] = max(low, min(high, value))
@@ -165,10 +194,10 @@ class SettingsDialog(tk.Toplevel):
         content.pack(fill="x")
         self.controls, self.pages, self.tabs = {}, [], []
         groups = (
-            ("位置与时间", (("position", "顶部位置", "%"), ("width", "展开宽度", "px"),
+            ("位置与时间", (("position", "沿边位置", "%"), ("width", "展开宽度", "px"),
                             ("height", "展开高度", "px"), ("dwell_ms", "悬停展开时间", "秒"),
                             ("leave_ms", "移开收起时间", "秒")),
-             "顶部位置 50% 为居中。收起时间设为 0 秒时，鼠标移开就开始收起。"),
+             "沿边位置从左到右或从上到下，50% 居中。也可以直接拖动便签标题停靠。"),
             ("阅读外观", (("font_size", "正文字号", "px"), ("line_gap", "行间距", "px"),
                           ("transparency", "背景透明度", "%")),
              "行间距是每行之间增加的空白。透明度越高，背景越淡。"))
@@ -181,6 +210,20 @@ class SettingsDialog(tk.Toplevel):
             page = tk.Frame(content, bg=BG)
             page.grid(row=0, column=0, sticky="nsew")
             self.pages.append(page)
+            if i == 0:
+                self.edge = tk.StringVar(self, current.edge)
+                self.edge_buttons = {}
+                row = tk.Frame(page, bg=BG)
+                row.pack(fill="x", pady=px(6))
+                tk.Label(row, text="停靠边缘", font=font(13, True), width=11,
+                         anchor="w", fg=FG, bg=BG).pack(side="left")
+                for key, text in EDGES.items():
+                    button = tk.Radiobutton(row, text=text, variable=self.edge, value=key, indicatoron=False,
+                                            command=self.changed, font=font(12), cursor="hand2",
+                                            fg=FG, bg=CARD, selectcolor="#316b5c", activebackground="#38434d",
+                                            activeforeground=FG, bd=0, highlightthickness=0, pady=px(5))
+                    button.pack(side="left", fill="x", expand=True, padx=px(1))
+                    self.edge_buttons[key] = button
             for name, title, unit in fields:
                 self.controls[name] = Control(page, name, title, unit, getattr(current, name),
                                               bounds[name], px, font, self.changed)
@@ -231,13 +274,14 @@ class SettingsDialog(tk.Toplevel):
         self.wait_window()
 
     def current(self):
-        return Display(**{key: control.value for key, control in self.controls.items()})
+        return Display(edge=self.edge.get(), **{key: control.value for key, control in self.controls.items()})
 
     def changed(self):
         self.preview(self.current())
 
     def defaults(self):
         defaults = bounded({}, self.bounds)
+        self.edge.set(defaults.edge)
         for name, control in self.controls.items():
             control.set(getattr(defaults, name), notify=False)
         self.changed()

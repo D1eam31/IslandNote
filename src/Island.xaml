@@ -70,6 +70,8 @@
     </DrawingImage>
   </Grid.Resources>
 
+  <Border Name="SideHint" VerticalAlignment="Top" Background="{StaticResource Mint}" IsHitTestVisible="False"
+          CornerRadius="2" Opacity="0.85" Visibility="Collapsed"/>
   <Grid Name="Hit" VerticalAlignment="Top" HorizontalAlignment="Center" Background="#01000000" Width="166" Height="38">
     <Border Name="Shell" Margin="0,5,0,0" CornerRadius="20" BorderThickness="1" BorderBrush="#393C43" Background="#101115">
       <Grid ClipToBounds="True">
@@ -80,7 +82,8 @@
           <Image Width="15" Height="16" Source="{StaticResource Logo}"/>
           <TextBlock Name="MiniTitle" Grid.Column="1" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                      Margin="9,0" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-          <Path Grid.Column="2" Data="M0,0 L4,4 L8,0" Stroke="#ADB2BF" StrokeThickness="1.5"
+          <Path Name="Arrow" Grid.Column="2" Data="M0,0 L4,4 L8,0" Stroke="#ADB2BF" StrokeThickness="1.5"
+                RenderTransformOrigin="0.5,0.5"
                 StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
         </Grid>
         <Grid Name="Panel" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top" Width="458" Height="336">
@@ -91,7 +94,7 @@
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="32"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Border Name="Handle" Cursor="SizeWE" Background="Transparent" ToolTip="左右拖动，调整便签岛的位置">
+            <Border Name="Handle" Cursor="SizeAll" Background="Transparent" ToolTip="拖到屏幕边缘停靠，双击回到顶部居中">
               <Image Source="{StaticResource Logo}" Width="20" Height="22" HorizontalAlignment="Left"/>
             </Border>
             <TextBlock Name="TitleView" Grid.Column="1" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"

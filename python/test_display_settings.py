@@ -40,13 +40,13 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(display.load(path, bounds), prefs)
             self.assertEqual(set(json.loads(path.read_text())), {
                 "position", "width", "height", "dwell_ms", "font_size", "line_gap",
-                "transparency", "leave_ms"})
+                "transparency", "leave_ms", "edge"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):
             prefs = display.Display(position)
-            small = prefs.left(1667, 168)
-            large = prefs.left(1667, 900)
+            small, _ = prefs.origin((0, 0, 1667, 900), (168, 34))
+            large, _ = prefs.origin((0, 0, 1667, 900), (900, 600))
             self.assertLessEqual(0, large)
             self.assertLessEqual(large, small)
             self.assertLessEqual(small+168, large+900)
@@ -67,12 +67,13 @@ class PreferencesTests(unittest.TestCase):
             island = Island(root, path)
             geometry = root.geometry
             root.geometry = lambda size: geometry(size.split("+", 1)[0] + "+5000+5000")
-            island.inside = island.at_top = lambda: True
+            island.inside = island.at_edge = lambda: True
 
             def pump(ms):
                 done = tk.BooleanVar(root)
                 root.after(ms, lambda: done.set(True))
                 root.wait_variable(done)
+                root.update_idletasks()  # Tk may process timers before pending geometry changes.
                 if errors:
                     raise errors[0]
 
@@ -116,7 +117,7 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(root.tk.call(ink.peer, "get", "end-5c", "end-1c"), "more")
             body.edit_undo()
             self.assertEqual(body.get("1.0", "end-1c"), text)
-            island.inside = island.at_top = lambda: False
+            island.inside = island.at_edge = lambda: False
             island.leave()
             pump(150)
             self.assertEqual(island.phase, "hidden")
@@ -136,13 +137,16 @@ class PreferencesTests(unittest.TestCase):
             root.geometry = lambda size: geometry(size.split("+", 1)[0] + "+5000+5000")
             cursor = [root.winfo_screenwidth()//2, 1]
             root.winfo_pointerxy = lambda: tuple(cursor)
-            root.winfo_rootx = lambda: island.display.left(root.winfo_screenwidth(), root.winfo_width())
-            root.winfo_rooty = lambda: 0
+            def origin():
+                return island.display.origin(island.area, (root.winfo_width(), root.winfo_height()))
+            root.winfo_rootx = lambda: origin()[0]
+            root.winfo_rooty = lambda: origin()[1]
 
             def pump(ms):
                 done = tk.BooleanVar(root)
                 root.after(ms, lambda: done.set(True))
                 root.wait_variable(done)
+                root.update_idletasks()
                 if errors:
                     raise errors[0]
 
@@ -154,6 +158,7 @@ class PreferencesTests(unittest.TestCase):
                     def interact():
                         visited.append(True)
                         try:
+                            dialog.update_idletasks()
                             self.assertTrue(dialog.winfo_ismapped())
                             self.assertTrue(island.busy)
                             action(dialog)
@@ -172,6 +177,8 @@ class PreferencesTests(unittest.TestCase):
             self.assertTrue(island.open)
             defaults = island.display
             def cancel(dialog):
+                dialog.edge_buttons["left"].invoke()
+                self.assertEqual(island.display.edge, "left")
                 dialog.controls["position"].set(0)
                 dialog.controls["height"].set(280)
                 dialog.tabs[1].invoke()
@@ -214,9 +221,9 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(root.winfo_height(), island.px(310))
             island.collapse(True)
             pump(240)
-            self.assertFalse(island.at_top())
+            self.assertFalse(island.at_edge())
             cursor[0] = root.winfo_screenwidth()-1
-            self.assertTrue(island.at_top())
+            self.assertTrue(island.at_edge())
             start = time.monotonic()
             pump(600)
             self.assertEqual(island.phase, "preview")
@@ -251,10 +258,17 @@ class PreferencesTests(unittest.TestCase):
             self.assertTrue(island.open)
 
             def reset(dialog):
+                self.assertEqual(dialog.edge.get(), "right")
                 dialog.defaults()
                 self.assertEqual(island.display, defaults)
                 dialog.accept()
 
+            def side(dialog):
+                dialog.edge_buttons["right"].invoke()
+                dialog.accept()
+
+            use_dialog(side)
+            self.assertEqual(display.load(island.settings_path, island.size_limits()).edge, "right")
             use_dialog(reset)
             self.assertEqual(display.load(island.settings_path, island.size_limits()), defaults)
             self.assertEqual(path.read_bytes(), original)

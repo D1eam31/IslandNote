@@ -318,7 +318,8 @@ namespace IslandNote
         void Shortcuts(object sender, KeyEventArgs e)
         {
             if (e.Key == Key.Escape) {
-                if (editing) Finish();
+                if (dragging) Get<FrameworkElement>("Handle").ReleaseMouseCapture();
+                else if (editing) Finish();
                 else { SetPin(false); Collapse(); }
                 e.Handled = true;
                 return;

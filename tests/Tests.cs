@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -18,10 +19,14 @@ namespace IslandNote
             LinkTests.Run();
             StorageTests.Run();
             Console.WriteLine("PASS link parser and storage");
-            using (var stream = typeof(Tests).Assembly.GetManifestResourceStream("Island.xaml")
-                ?? File.OpenRead(Path.GetFullPath("src/Island.xaml")))
-                Island.CheckWindow(stream);
-            Console.WriteLine("PASS WPF edge dwell, pass-through, editing, links, pin, hide, scroll, settings and restart");
+            using (var stream = Layout()) Island.CheckWindow(stream);
+            Console.WriteLine("PASS WPF four-edge docking, side hints, dwell, pass-through, editing, links, pin, scroll, settings and restart");
+        }
+
+        internal static Stream Layout()
+        {
+            return typeof(Tests).Assembly.GetManifestResourceStream("Island.xaml")
+                ?? File.OpenRead(Path.GetFullPath("src/Island.xaml"));
         }
     }
 
@@ -86,7 +91,11 @@ namespace IslandNote
                 dialog.hoverMs.Value = 750;
                 dialog.leaveMs.Value = 5000;
                 Expect(Left == area.Left && Width == 550 && Height == 430, "live preview");
-                Expect(OverCapsule(new Point(0, 0), EdgeHeight), "left edge trigger");
+                Expect(OverCapsule(new Point(0, 0), true), "left edge trigger");
+                SelectDock(dialog, "bottom");
+                Expect(Top + Height == area.Bottom && OverCapsule(new Point(1, Height - 1), true), "bottom edge preview");
+                SelectDock(dialog, "right");
+                Expect(Left + Width == area.Right && Top == area.Top, "right side preview");
                 Expect(hover.Interval.TotalMilliseconds == 750 && leave.Interval.TotalMilliseconds == 5000, "live delays");
                 Expect(dialog.leaveMs.IsVisible && !dialog.fontSize.IsVisible, "layout tab");
                 dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -101,20 +110,21 @@ namespace IslandNote
                     "only the background becomes transparent");
                 dialog.cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
-            Expect(preferences.Position == 50 && Width == 466 && Height == 365 &&
+            Expect(preferences.Edge == "top" && preferences.Position == 50 && Width == 466 && Height == 365 &&
                 hover.Interval.TotalMilliseconds == 400 && leave.Interval.TotalMilliseconds == 300 &&
                 document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1 &&
                 !File.Exists(config), "cancel rollback");
             InteractWithSettings(delegate(DisplayDialog dialog) {
                 dialog.width.Value = 360;
                 dialog.height.Value = 250;
+                SelectDock(dialog, "left");
                 dialog.leaveMs.Value = 0;
                 dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 dialog.fontSize.Value = 11;
                 dialog.lineGap.Value = 0;
                 dialog.transparency.Value = 20;
                 dialog.reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Expect(Width == 466 && Height == 365 && leave.Interval.TotalMilliseconds == 300 &&
+                Expect(preferences.Edge == "top" && Width == 466 && Height == 365 && leave.Interval.TotalMilliseconds == 300 &&
                     document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1, "restore defaults");
                 dialog.fontSize.Value = 20;
                 dialog.lineGap.Value = 10;
@@ -131,8 +141,8 @@ namespace IslandNote
             Expect(saved.Position == 100 && saved.Width == 600 && saved.Height == 400 &&
                 saved.HoverMs == 150 && Left + Width == area.Right && saved.FontSize == 20 && saved.LineGap == 10 &&
                 saved.Transparency == 45 && saved.LeaveMs == 600, "settings saved");
-            Expect(OverCapsule(new Point(Width - 1, 1), EdgeHeight) &&
-                   !OverCapsule(new Point(Width / 2, 1), EdgeHeight), "right edge trigger");
+            Expect(OverCapsule(new Point(Width - 1, 1), true) &&
+                   !OverCapsule(new Point(Width / 2, 1), true), "right edge trigger");
             Expect(original.SequenceEqual(File.ReadAllBytes(notes)), "settings do not rewrite notes");
             Edit(false);
             editor.ScrollToHome();
@@ -187,8 +197,135 @@ namespace IslandNote
             saved = store.LoadSettings(0);
             Expect(saved.Position == 50 && saved.Width == 600 && saved.Height == 400 &&
                 saved.FontSize == 20 && saved.LeaveMs == 0, "centering and monitor changes preserve other settings");
+            CheckDocking(folder);
             File.WriteAllText(config, "{");
             Expect(store.LoadSettings(.65).Position == 65, "invalid settings recover");
+        }
+
+        static void SelectDock(DisplayDialog dialog, string edge)
+        {
+            dialog.edges.Children.Cast<Button>().Single(button => (string)button.Tag == edge)
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        void CheckDocking(string folder)
+        {
+            var area = new Rect(-30000, -30000, 1400, 800);
+            workArea = delegate { return area; };
+            PositionWindow();
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var handle = Get<FrameworkElement>("Handle");
+            Point cursor = new Point(-10, -10);
+            cursorPosition = delegate { return cursor; };
+            Reveal();
+            Pump(180);
+            InteractWithSettings(delegate(DisplayDialog dialog) {
+                SelectDock(dialog, "right");
+                dialog.position.Value = 75;
+                dialog.save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Expect(Left + Width == area.Right && Top == area.Top + 300 &&
+                new Storage(folder).LoadSettings(.1).Edge == "right", "saved right edge");
+            SetPin(false);
+            Pump(100);
+            Expect(!expanded && IsVisible && sideHint.IsVisible && !hit.IsVisible &&
+                sideHint.ActualWidth == HintWidth && sideHint.ActualHeight == HintHeight, "right hint only");
+            Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) != 0, "hint passes clicks through");
+            cursor = new Point(Width - 1, 1);
+            Pump(80);
+            Expect(!hover.IsEnabled && sideHint.IsVisible, "outside hint does not trigger");
+            cursor = new Point(Width - 1, (Height - HintHeight) * .75 + 1);
+            Pump(80);
+            Expect(hover.IsEnabled && mini.IsVisible && !sideHint.IsVisible, "right edge preview");
+            cursor = new Point(-1, -1);
+            Pump(80);
+            Expect(!expanded && !hover.IsEnabled && sideHint.IsVisible, "quick pass restores hint");
+            cursor = new Point(Width - 1, (Height - HintHeight) * .75 + HintHeight - 1);
+            Pump(335);
+            Expect(expanded && !sideHint.IsVisible && panel.IsVisible && (GetStyle(hwnd, ExtendedStyle) & TransparentStyle) == 0,
+                "right edge dwell expands");
+            SetPin(true);
+            // Drive the captured handle in a real offscreen window without moving the desktop pointer.
+            Action press = delegate {
+                cursor = new Point(22, 25);
+                handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) {
+                    RoutedEvent = MouseLeftButtonDownEvent });
+                Expect(dragging, "handle captured");
+            };
+            Action<Point> drag = delegate(Point screen) {
+                cursor = new Point(screen.X - Left, screen.Y - Top);
+                MoveHandle(false);
+                cursor = new Point(screen.X - Left, screen.Y - Top);
+            };
+            Action release = delegate {
+                handle.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) {
+                    RoutedEvent = MouseLeftButtonUpEvent });
+                Expect(!dragging && !handle.IsMouseCaptured, "handle released");
+            };
+            press();
+            release();
+            Expect(preferences.Edge == "right", "click without drag keeps current edge");
+            press();
+            drag(new Point(area.Left + 35, area.Top + 225));
+            Expect(Top == area.Top + 200 && Left == area.Left + 13, "panel follows both axes");
+            handle.ReleaseMouseCapture();
+            Expect(Left + Width == area.Right && Top == area.Top + 300, "capture loss cancels drag");
+            press();
+            drag(new Point(area.Left + 35, area.Top + 225));
+            release();
+            var saved = new Storage(folder).LoadSettings(.1);
+            Expect(Left == area.Left && Top == area.Top + 200 && saved.Edge == "left" && saved.Position == 50,
+                "left snap and persist on release");
+            cursor = new Point(-10, -10);
+            SetPin(false);
+            Pump(90);
+            Expect(!expanded && sideHint.IsVisible && sideHint.TranslatePoint(new Point(), root).X == 0, "left hint");
+            cursor = new Point(0, Height / 2);
+            Pump(355);
+            Expect(expanded, "left edge dwell");
+            SetPin(true);
+            press();
+            drag(new Point(area.Left + 422, area.Bottom + 20));
+            release();
+            Expect(preferences.Edge == "bottom" && Top + Height == area.Bottom && Left == area.Left + 400,
+                "bottom snap avoids taskbar");
+            cursor = new Point(-10, -10);
+            SetPin(false);
+            Pump(90);
+            Expect(!IsVisible && !sideHint.IsVisible, "bottom hides completely");
+            cursor = new Point(Width / 2, Height - 1);
+            Pump(350);
+            Expect(expanded, "bottom dwell expands");
+            SetPin(true);
+            press();
+            drag(new Point(area.Left + 222, area.Top + 5));
+            release();
+            Expect(preferences.Edge == "top" && Top == area.Top && Left == area.Left + 200, "top snap");
+            press();
+            drag(new Point(area.Right - 2, area.Top + 125));
+            release();
+            Expect(preferences.Edge == "right" && Left + Width == area.Right && Top == area.Top + 100, "right snap");
+            using (var stream = Tests.Layout())
+            {
+                var restart = new Island(new Storage(folder), stream, delegate { });
+                try
+                {
+                    restart.workArea = workArea;
+                    restart.cursorPosition = delegate { return new Point(-10, -10); };
+                    restart.PositionWindow();
+                    restart.Topmost = false;
+                    restart.Show();
+                    Pump(90);
+                    Expect(!restart.expanded && !restart.hit.IsVisible && restart.sideHint.IsVisible &&
+                        restart.Left == Left && restart.Top == Top, "restart into side hint at saved position");
+                    restart.CenterIsland();
+                    Pump(80);
+                    Expect(!restart.IsVisible && !restart.sideHint.IsVisible, "reset from tray while hidden");
+                }
+                finally { restart.Close(); }
+            }
+            CenterIsland();
+            Expect(preferences.Edge == "top" && preferences.Position == 50 && Top == area.Top, "center returns to top");
         }
 
         internal static void CheckWindow(Stream layout)

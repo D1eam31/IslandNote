@@ -1,5 +1,6 @@
 """IslandNote for Windows. Python/Tk and a local backup module, standard library only."""
 from datetime import datetime, timedelta
+from dataclasses import replace
 import ctypes
 from ctypes import wintypes
 import json
@@ -24,8 +25,9 @@ KEY = "#010203"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "IslandNote-Python"
 
-# Poll only the pointer position. No visible window is needed at the edge.
+# Only side docks leave a visible, click-through marker while idle.
 EDGE_HEIGHT = 3
+TAB_WIDTH, TAB_HEIGHT, TAB_HIT = 4, 64, 6
 POLL_MS = 28
 OPEN_MS = 70
 
@@ -46,6 +48,13 @@ set_window_owner.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.HWND]
 set_window_owner.restype = wintypes.HWND
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetForegroundWindow.restype = wintypes.HWND
+
+
+def primary_area(root):
+    area = wintypes.RECT()
+    if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+        return area.left, area.top, area.right, area.bottom
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
 def startup_command():
@@ -257,9 +266,11 @@ class Island:
         self.notes, self.i = load(path)
         self.scale = max(1, root.winfo_fpixels("1i") / 96)
         self.settings_path = path.with_name("settings.json")
+        self.area = self.work_area()
+        self.next_area_check = 0
         self.display = display.load(self.settings_path, self.size_limits())
-        self.width, self.height = self.px(self.display.width), self.px(self.display.height)
-        self.small = self.px(168), self.px(34)
+        self.measure()
+        self.drag = self.drag_target = None
         self.phase = "hidden"
         self.wait_for_exit = False
         self.editing = self.pinned = self.busy = False
@@ -296,10 +307,11 @@ class Island:
         root.bind("<Control-n>", lambda e: self.new())
         root.bind("<Control-Tab>", lambda e: self.step(1))
         root.bind("<Control-comma>", lambda e: self.show_settings())
-        root.bind("<Escape>", lambda e: self.finish() if self.editing else self.collapse(True))
+        root.bind("<Escape>", self.escape)
         root.bind("<Alt-F4>", lambda e: self.close())
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.hourly_backup()
+        self.hide()
         self.pointer_job = root.after(POLL_MS, self.watch_pointer)
         root.bind("<Destroy>", self.stop_jobs, add="+")
 
@@ -385,12 +397,35 @@ class Island:
     def font(self, n, bold=False):
         return ("Microsoft YaHei UI", -self.px(n), "bold" if bold else "normal")
 
+    def work_area(self):
+        return primary_area(self.root)
+
     def size_limits(self):
-        w, h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        area = wintypes.RECT()
-        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
-            h = min(h, area.bottom)
-        return display.limits(int(w / self.scale), int(max(1, h-4) / self.scale))
+        left, top, right, bottom = self.area
+        return display.limits(int((right-left) / self.scale), int((bottom-top) / self.scale))
+
+    def measure(self):
+        left, top, right, bottom = self.area
+        self.width = min(self.px(self.display.width), right-left)
+        self.height = min(self.px(self.display.height), bottom-top)
+        self.small = (min(self.width, self.px(168)),
+                      min(self.height, self.px(TAB_HEIGHT if self.display.vertical else 34)))
+
+    def check_area(self):
+        # Reposition an idle side marker too, even if the mouse never goes near it.
+        now = time.monotonic()
+        if now < self.next_area_check or self.drag or self.busy or self.anim_job:
+            return
+        self.next_area_check = now + 1
+        area = self.work_area()
+        if area != self.area:
+            self.area = area
+            self.measure()
+            if self.open:
+                self.draw(1)
+                self.place_card()
+            else:
+                self.hide()
 
     def style_body(self):
         gap = self.px(self.display.line_gap)
@@ -399,7 +434,7 @@ class Island:
                             spacing2=gap, spacing3=gap-gap//2)
 
     def refresh_foreground(self, event=None):
-        if self.open and self.display.transparency and self.foreground_job is None:
+        if self.open and self.display.transparency and self.foreground_job is None and self.card.winfo_ismapped():
             self.foreground_job = self.root.after_idle(self.paint_foreground)
 
     def paint_foreground(self):
@@ -424,13 +459,13 @@ class Island:
         self.display = prefs
         if (old.font_size, old.line_gap) != (prefs.font_size, prefs.line_gap):
             self.style_body()
-        self.width, self.height = self.px(prefs.width), self.px(prefs.height)
+        self.measure()
         if self.open:
             self.draw(1)
             self.place_card()
 
     def show_settings(self):
-        if not self.open or self.busy:
+        if not self.open or self.busy or self.drag:
             return
         self.busy = True
         self.cancel("leave_job")
@@ -463,8 +498,8 @@ class Island:
         self.progress = progress
         self.root.attributes("-alpha", 1 - progress * self.display.transparency / 100)
         w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
-        left = self.display.left(self.root.winfo_screenwidth(), w)
-        self.root.geometry(f"{w}x{h}+{left}+0")
+        left, top = self.display.origin(self.area, (w, h))
+        self.root.geometry(f"{w}x{h}+{left}+{top}")
         c = self.canvas
         c.delete("all")
         r = min(self.px(23), h // 2)
@@ -473,9 +508,16 @@ class Island:
                          smooth=True, splinesteps=24, fill=BG)
         if not progress:
             p = self.px
-            c.create_oval(p(14), p(13), p(22), p(21), fill=ACCENT, outline="")
-            c.create_text(w/2, h/2, text=self.caption(8), font=self.font(13, True), fill=FG)
-            c.create_line(w-p(24), p(15), w-p(20), p(19), w-p(16), p(15), fill=SUB, width=p(1.5))
+            middle = h//2
+            c.create_oval(p(14), middle-p(4), p(22), middle+p(4), fill=ACCENT, outline="")
+            title_y = middle - p(9) if self.display.vertical else middle
+            c.create_text(w/2, title_y, text=self.caption(8), font=self.font(13, True), fill=FG)
+            if self.display.vertical:
+                c.create_text(w/2, middle+p(11), text="悬停展开", font=self.font(11), fill=SUB)
+            dx, dy = {"top": (0, 1), "bottom": (0, -1), "left": (1, 0), "right": (-1, 0)}[self.display.edge]
+            x, y = w-p(20), middle
+            c.create_line(x-p(dx*2+dy*4), y-p(dy*2-dx*4), x+p(2*dx), y+p(2*dy),
+                          x-p(dx*2-dy*4), y-p(dy*2+dx*4), fill=SUB, width=p(1.5))
 
     def animate(self, opening):
         self.cancel("anim_job")
@@ -507,10 +549,19 @@ class Island:
         return (0 <= x-self.root.winfo_rootx() < self.root.winfo_width() and
                 0 <= y-self.root.winfo_rooty() < self.root.winfo_height())
 
-    def at_top(self):
+    def at_edge(self):
         x, y = self.root.winfo_pointerxy()
-        left = self.display.left(self.root.winfo_screenwidth(), self.small[0])
-        return left <= x < left + self.small[0] and 0 <= y < self.px(EDGE_HEIGHT)
+        if self.display.vertical:
+            w, h = self.px(TAB_HIT), self.small[1]
+        else:
+            w, h = self.small[0], self.px(EDGE_HEIGHT)
+        left, top = self.display.origin(self.area, (w, h))
+        return left <= x < left+w and top <= y < top+h
+
+    def show_passive(self):
+        self.root.update_idletasks()
+        self.preview_style(True)
+        user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
 
     def preview_style(self, enabled):
         style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
@@ -521,18 +572,14 @@ class Island:
     def watch_pointer(self):
         # A leave event can be missed during a resize, popup or drag. Recheck
         # the actual pointer, including at the transparent corners of the pill.
+        self.check_area()
         if self.phase == "hidden":
-            if not self.at_top():
+            if not self.at_edge():
                 self.wait_for_exit = False
             elif not self.wait_for_exit:
                 self.phase = "preview"
-                # The user may have switched to a smaller monitor since launch.
-                self.width = min(self.px(self.display.width), self.root.winfo_screenwidth())
-                self.height = min(self.px(self.display.height), self.root.winfo_screenheight())
                 self.draw(0)
-                self.root.update_idletasks()
-                self.preview_style(True)
-                user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+                self.show_passive()
                 self.hover_job = self.root.after(self.display.dwell_ms, self.expand)
         elif self.phase in ("preview", "open"):
             if self.inside():
@@ -545,13 +592,21 @@ class Island:
         self.cancel("hover_job")
         self.cancel("leave_job")
         self.phase = "hidden"
-        self.root.withdraw()
+        if not self.display.vertical:
+            self.root.withdraw()
+            return
+        w, h = self.px(TAB_WIDTH), self.small[1]
+        x, y = self.display.origin(self.area, (w, h))
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.canvas.delete("all")
+        self.canvas.create_line(w/2, w/2, w/2, h-w/2, fill=ACCENT, width=w, capstyle="round")
+        self.show_passive()
 
     def enter(self, event=None):
         self.cancel("leave_job")
 
     def leave(self, event=None):
-        if self.inside():
+        if self.drag or self.inside():
             return
         if self.phase == "preview":
             self.hide()
@@ -575,8 +630,10 @@ class Island:
 
     def collapse(self, force=False):
         self.cancel("leave_job")
+        if self.drag:
+            return
         if force:
-            self.wait_for_exit = self.at_top()
+            self.wait_for_exit = self.at_edge()
             if self.phase == "preview":
                 self.hide()
                 return
@@ -591,6 +648,76 @@ class Island:
         self.show_foreground(False)
         self.preview_style(True)
         self.animate(False)
+
+    def begin_drag(self, event):
+        if not self.open or self.busy or self.anim_job:
+            return
+        self.cancel("leave_job")
+        pointer = event.x_root, event.y_root
+        grab = event.x_root - self.root.winfo_rootx(), event.y_root - self.root.winfo_rooty()
+        self.drag = pointer, grab, event.widget is self.heading
+        self.drag_target = None
+
+    def move_drag(self, event):
+        if not self.drag:
+            return
+        start, grab, _ = self.drag
+        x, y = event.x_root, event.y_root
+        if not self.drag_target and max(abs(x-start[0]), abs(y-start[1])) < self.px(4):
+            return
+        if self.drag_target is None and not self.editing:
+            self.handle.focus_set()
+        left, top, right, bottom = self.area
+        px = max(left, min(right-self.width, x-grab[0]))
+        py = max(top, min(bottom-self.height, y-grab[1]))
+        self.root.geometry(f"{self.width}x{self.height}+{px}+{py}")
+        target = self.display.docked(self.area, (self.width, self.height), (x, y), grab)
+        if self.drag_target is None or self.drag_target.edge != target.edge:
+            self.cancel("toast_job")
+            self.status.configure(text="松开停靠" + display.EDGES[target.edge])
+            self.refresh_foreground()
+        self.drag_target = target
+
+    def end_drag(self, event):
+        if not self.drag:
+            return
+        self.move_drag(event)
+        rename = self.drag[2]
+        target = self.drag_target
+        self.drag = self.drag_target = None
+        if target:
+            self.dock(target)
+        elif rename:
+            self.edit(True)
+        self.leave()
+
+    def dock(self, target):
+        try:
+            target.save(self.settings_path)
+        except OSError:
+            self.preview_display(self.display)
+            self.toast("未能保存停靠位置")
+            return
+        self.preview_display(target)
+        self.toast("已停靠" + display.EDGES[target.edge])
+
+    def center(self, event=None):
+        if self.open and not self.busy:
+            self.drag = self.drag_target = None
+            self.dock(replace(self.display, edge="top", position=50))
+            self.leave()
+
+    def escape(self, event=None):
+        if self.drag:
+            self.drag = self.drag_target = None
+            self.preview_display(self.display)
+            self.update_status()
+            self.leave()
+        elif self.editing:
+            self.finish()
+        else:
+            self.collapse(True)
+        return "break"
 
     def build(self):
         p = self.px
@@ -620,9 +747,15 @@ class Island:
         button(top, "•••", self.menu, "right")
         button(top, "＋", self.new, "right")
         self.pin_button = button(top, "固定", self.pin, "right")
-        tk.Label(top, text="●", fg=ACCENT, bg=BG, font=self.font(11)).pack(side="left")
-        self.heading = tk.Label(top, font=self.font(16, True), fg=FG, bg=BG, anchor="w", cursor="hand2")
-        self.heading.bind("<Button-1>", lambda e: self.edit(True))
+        self.handle = tk.Label(top, text="●", fg=ACCENT, bg=BG, font=self.font(11),
+                               cursor="fleur", padx=p(6), pady=p(5))
+        self.handle.pack(side="left")
+        self.heading = tk.Label(top, font=self.font(16, True), fg=FG, bg=BG, anchor="w", cursor="fleur")
+        for widget in (top, self.handle, self.heading):
+            widget.bind("<ButtonPress-1>", self.begin_drag)
+            widget.bind("<B1-Motion>", self.move_drag)
+            widget.bind("<ButtonRelease-1>", self.end_drag)
+        self.handle.bind("<Double-Button-1>", self.center)
         self.entry = tk.Entry(top, font=self.font(16, True), fg=FG, bg=BG, bd=0, insertbackground=ACCENT,
                               textvariable=self.title, selectbackground=TINT)
         self.entry.bind("<Return>", lambda e: self.body.focus_set())
@@ -649,11 +782,13 @@ class Island:
         self.body.bind("<Control-Tab>", lambda e: self.step(1))
         self.body.bind("<<Modified>>", self.modified)
         self.body.bind("<<Selection>>", self.refresh_foreground)
-        self.root.bind("<Configure>", self.refresh_foreground)
+        # Switching between two equally sized widgets need not send Configure.
+        for event in ("<Configure>", "<Map>", "<Unmap>"):
+            self.root.bind(event, self.refresh_foreground)
         self.body.bind("<<Paste>>", lambda e: None if self.editing else self.paste())
         self.empty = tk.Frame(self.content, bg=BG)
         tk.Label(self.empty, text="把常看的内容放在这里", font=self.font(17, True), bg=BG, fg=FG).pack()
-        tk.Label(self.empty, text="移到顶部悬停展开，点右上角「…」调整显示。", font=self.font(13),
+        tk.Label(self.empty, text="拖动标题贴边，点右上角「…」调整显示。", font=self.font(13),
                  bg=BG, fg=SUB).pack(pady=(p(6), p(18)))
         button(self.empty, "  粘贴剪贴板文字  ", self.paste, None, True).pack()
         button(bottom, "‹", lambda: self.step(-1))
@@ -939,10 +1074,13 @@ def main(home=None):
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 prefs = display.load(folder / "settings.json", display.limits(1200, 900))
-                x = prefs.left(root.winfo_screenwidth(), 168) + 84
-                percent = round(100*x / root.winfo_screenwidth())
-                messagebox.showinfo("便签岛", f"便签岛已在运行。请把鼠标移到主屏顶部从左往右约 {percent}% 的位置，"
-                                    f"停留 {prefs.dwell_ms / 1000:g} 秒。")
+                left, top, right, bottom = primary_area(root)
+                span = bottom-top if prefs.vertical else right-left
+                length = round((TAB_HEIGHT if prefs.vertical else 168) * root.winfo_fpixels("1i") / 96)
+                percent = round(((span-length)*prefs.position + 50*length) / max(1, span))
+                direction = "从上往下" if prefs.vertical else "从左往右"
+                messagebox.showinfo("便签岛", f"便签岛已在运行。请把鼠标移到主屏工作区{display.EDGES[prefs.edge]}"
+                                    f"{direction}约 {percent}% 的位置，停留 {prefs.dwell_ms / 1000:g} 秒。")
                 return
             path = folder / "notes.json"
             if not check_data(path, history):

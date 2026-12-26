@@ -12,16 +12,19 @@ namespace IslandNote
     internal sealed partial class Island
     {
         const double SmallWidth = 166, SmallHeight = 38, EdgeHeight = 3;
+        const double HintWidth = 4, HintHeight = 64, SideTrigger = 6;
         readonly DispatcherTimer pointer = Timer(32), hover = Timer(400), leave = Timer(300);
         Func<Rect> workArea = delegate { return SystemParameters.WorkArea; };
         readonly TranslateTransform anchor = new TranslateTransform();
         DisplaySettings preferences;
         bool expanded, pinned, dragging, menuOpen, waitForExit;
         Func<Point> cursorPosition;
-        double grabOffset;
+        Point grabOffset;
+        bool dragMoved;
+        FrameworkElement sideHint;
 
         // The preview is purely visual. Let clicks on underlying browser tabs through
-        // until the dwell has completed. The idle window is hidden completely.
+        // until the dwell has completed. The side hint is also click-through.
         const int ExtendedStyle = -20, TransparentStyle = 0x20;
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         static extern int GetStyle(IntPtr window, int index);
@@ -43,17 +46,46 @@ namespace IslandNote
             return new Point(screen.X - Left, screen.Y - Top);
         }
 
-        bool OverCapsule(Point point, double height)
+        // Anchor the expanded panel, the preview, and the side hint to the
+        // same fraction of available travel, so each stays inside its parent.
+        double AnchorX
         {
-            double left = (Width - SmallWidth) * preferences.Position / 100;
-            return point.Y >= 0 && point.Y < height && point.X >= left && point.X < left + SmallWidth;
+            get { return preferences.OnSide ? (preferences.Edge == "left" ? 0 : 1) : preferences.Position / 100; }
+        }
+
+        double AnchorY
+        {
+            get { return preferences.OnSide ? preferences.Position / 100 : (preferences.Edge == "top" ? 0 : 1); }
+        }
+
+        Rect Capsule(bool trigger)
+        {
+            double w = Math.Min(Width, trigger && preferences.OnSide ? SideTrigger : SmallWidth);
+            double h = Math.Min(Height, preferences.OnSide ? HintHeight : (trigger ? EdgeHeight : SmallHeight));
+            return new Rect((Width - w) * AnchorX, (Height - h) * AnchorY, w, h);
+        }
+
+        bool OverCapsule(Point point, bool trigger)
+        {
+            Rect bounds = Capsule(trigger);
+            return point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
         }
 
         void AlignCapsule()
         {
-            // The hit area is centered in the window by XAML. Keep the same
-            // fraction of available screen width at each frame of expansion.
-            anchor.X = (Width - hit.ActualWidth) * (preferences.Position - 50) / 100;
+            // The XAML starts at top center. Keep the docked edge fixed as the panel grows.
+            anchor.X = (Width - hit.ActualWidth) * (AnchorX - .5);
+            anchor.Y = (Height - hit.ActualHeight) * AnchorY;
+        }
+
+        void RestAtEdge()
+        {
+            hover.Stop();
+            hit.Visibility = Visibility.Collapsed;
+            sideHint.Visibility = ShowIf(preferences.OnSide);
+            if (!preferences.OnSide) { Hide(); return; }
+            PassThrough(true);
+            if (!IsVisible) Show();
         }
 
         void FollowPointer()
@@ -62,31 +94,29 @@ namespace IslandNote
             Point point = cursorPosition();
             if (hover.IsEnabled)
             {
-                if (!OverCapsule(point, SmallHeight))
-                {
-                    hover.Stop();
-                    Hide();
-                }
+                if (!OverCapsule(point, false)) RestAtEdge();
                 return;
             }
-            if (!OverCapsule(point, EdgeHeight)) { waitForExit = false; return; }
+            if (!OverCapsule(point, true)) { waitForExit = false; return; }
             if (waitForExit) return;
             PassThrough(true);
-            Show();
+            sideHint.Visibility = Visibility.Collapsed;
+            hit.Visibility = Visibility.Visible;
+            if (!IsVisible) Show();
             hover.Start();
         }
 
         void StartHidden(object sender, RoutedEventArgs e)
         {
             Loaded -= StartHidden;
-            if (!expanded) Hide();
-            hit.Visibility = Visibility.Visible;
+            if (!expanded) RestAtEdge();
             pointer.Start();
         }
 
         void SetupMotion()
         {
             preferences = store.LoadSettings(book.Position);
+            sideHint = Get<FrameworkElement>("SideHint");
             hit.RenderTransform = anchor;
             hit.SizeChanged += delegate { AlignCapsule(); };
             PositionWindow();
@@ -97,8 +127,8 @@ namespace IslandNote
             pointer.Tick += delegate { FollowPointer(); };
             hover.Tick += delegate {
                 hover.Stop();
-                if (OverCapsule(cursorPosition(), SmallHeight)) Expand();
-                else Hide();
+                if (OverCapsule(cursorPosition(), false)) Expand();
+                else RestAtEdge();
             };
             leave.Tick += delegate {
                 leave.Stop();
@@ -108,24 +138,63 @@ namespace IslandNote
             var handle = Get<FrameworkElement>("Handle");
             handle.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 if (e.ClickCount == 2) { CenterIsland(); return; }
-                grabOffset = e.GetPosition(this).X;
+                grabOffset = cursorPosition();
+                dragMoved = false;
                 dragging = handle.CaptureMouse();
+                if (dragging) leave.Stop();
             };
             handle.MouseMove += delegate(object sender, MouseEventArgs e) {
                 if (!dragging || e.LeftButton != MouseButtonState.Pressed) return;
-                Rect area = workArea();
-                double travel = area.Width - Width;
-                if (travel <= 0) return;
-                preferences.Position = 100 * Math.Min(1, Math.Max(0, (Left - area.Left + e.GetPosition(this).X - grabOffset) / travel));
-                Left = area.Left + travel * preferences.Position / 100;
+                MoveHandle(false);
             };
-            handle.MouseLeftButtonUp += delegate { handle.ReleaseMouseCapture(); };
-            handle.LostMouseCapture += delegate { dragging = false; PersistPosition(); ScheduleClose(); };
+            handle.MouseLeftButtonUp += delegate {
+                if (!dragging) return;
+                MoveHandle(true);
+                handle.ReleaseMouseCapture();
+            };
+            handle.LostMouseCapture += delegate {
+                dragging = false;
+                if (dragMoved) { PositionWindow(); UpdateStatus(); }
+                ScheduleClose();
+            };
+        }
+
+        static string NearestEdge(Rect area, Point cursor)
+        {
+            double left = cursor.X - area.Left, right = area.Right - cursor.X;
+            double top = cursor.Y - area.Top, bottom = area.Bottom - cursor.Y;
+            if (Math.Min(top, bottom) <= Math.Min(left, right)) return top <= bottom ? "top" : "bottom";
+            return left <= right ? "left" : "right";
+        }
+
+        void MoveHandle(bool release)
+        {
+            Point point = cursorPosition();
+            Vector delta = point - grabOffset;
+            if (!dragMoved && Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            dragMoved = true;
+            Rect area = workArea();
+            string edge = NearestEdge(area, new Point(Left + point.X, Top + point.Y));
+            Left = Math.Max(area.Left, Math.Min(area.Right - Width, Left + delta.X));
+            Top = Math.Max(area.Top, Math.Min(area.Bottom - Height, Top + delta.Y));
+            if (!release)
+            {
+                toastTimer.Stop();
+                if (!saveError) status.Text = "松开停靠到" + (edge == "left" ? "左侧" : edge == "right" ? "右侧" :
+                    edge == "bottom" ? "底部" : "顶部");
+                return;
+            }
+            preferences.Edge = edge;
+            double travel = preferences.OnSide ? area.Height - Height : area.Width - Width;
+            double distance = preferences.OnSide ? Top - area.Top : Left - area.Left;
+            preferences.Position = travel > 0 ? 100 * distance / travel : 50;
+            PersistPosition();
         }
 
         void SystemChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == "WorkArea" || e.PropertyName == "PrimaryScreenWidth")
+            if (e.PropertyName == "WorkArea" || e.PropertyName == "PrimaryScreenWidth" || e.PropertyName == "PrimaryScreenHeight")
                 Dispatcher.BeginInvoke(new Action(PositionWindow));
         }
 
@@ -135,7 +204,7 @@ namespace IslandNote
             catch (Exception) { Toast("未能保存显示位置"); }
         }
 
-        void CenterIsland() { preferences.Position = 50; PositionWindow(); PersistPosition(); }
+        void CenterIsland() { preferences.Edge = "top"; preferences.Position = 50; PositionWindow(); PersistPosition(); }
 
         void PositionWindow()
         {
@@ -145,12 +214,21 @@ namespace IslandNote
             ApplyAppearance();
             Width = Math.Min(preferences.Width, area.Width);
             Height = Math.Min(preferences.Height, area.Height);
-            Left = area.Left + (area.Width - Width) * preferences.Position / 100;
-            Top = area.Top;
+            Left = area.Left + (area.Width - Width) * AnchorX;
+            Top = area.Top + (area.Height - Height) * AnchorY;
+            sideHint.HorizontalAlignment = preferences.Edge == "right" ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            sideHint.Width = HintWidth;
+            sideHint.Height = Math.Min(HintHeight, Height);
+            sideHint.Margin = new Thickness(0, Capsule(true).Top, 0, 0);
+            Get<FrameworkElement>("Arrow").RenderTransform = new RotateTransform(
+                preferences.Edge == "left" ? -90 : preferences.Edge == "right" ? 90 : preferences.Edge == "bottom" ? 180 : 0);
+            Get<FrameworkElement>("Shell").Margin = preferences.Edge == "bottom"
+                ? new Thickness(0, 0, 0, 5) : new Thickness(0, 5, 0, 0);
             panel.Width = Width - 2;
             panel.Height = Height - 7;
             AlignCapsule();
-            if (expanded) ResizeIsland(true, false);
+            ResizeIsland(expanded, false);
+            if (!expanded && pointer.IsEnabled) RestAtEdge();
         }
 
         void StopMotion()
@@ -196,8 +274,9 @@ namespace IslandNote
         void ResizeIsland(bool open, bool animate)
         {
             int ms = animate && SystemParameters.ClientAreaAnimation ? 120 : 0;
-            Animate(hit, WidthProperty, open ? Width : SmallWidth, ms);
-            Animate(hit, HeightProperty, open ? Height : SmallHeight, ms);
+            Rect compact = Capsule(false);
+            Animate(hit, WidthProperty, open ? Width : compact.Width, ms);
+            Animate(hit, HeightProperty, open ? Height : compact.Height, ms);
             mini.Visibility = ShowIf(!open);
             panel.Visibility = ShowIf(open);
             FrameworkElement showing = open ? panel : mini;
@@ -211,6 +290,8 @@ namespace IslandNote
             if (expanded) return;
             expanded = true;
             PassThrough(false);
+            sideHint.Visibility = Visibility.Collapsed;
+            hit.Visibility = Visibility.Visible;
             if (!IsVisible) Show();
             ResizeIsland(true, true);
             RestoreOffset();
@@ -224,9 +305,10 @@ namespace IslandNote
             expanded = false;
             Finish();
             Flush();
-            waitForExit = OverCapsule(cursorPosition(), EdgeHeight);
+            waitForExit = OverCapsule(cursorPosition(), true);
             Hide();
             ResizeIsland(false, false);
+            RestAtEdge();
         }
 
         public void Reveal()

@@ -13,6 +13,7 @@ namespace IslandNote
     internal sealed class DisplaySettings
     {
         [DataMember(Name = "position", IsRequired = true)] public double Position = 50;
+        [DataMember(Name = "edge")] public string Edge = "top";
         [DataMember(Name = "width", IsRequired = true)] public int Width = 466;
         [DataMember(Name = "height", IsRequired = true)] public int Height = 365;
         [DataMember(Name = "hover_ms", IsRequired = true)] public int HoverMs = 400;
@@ -27,16 +28,19 @@ namespace IslandNote
         void SetDefaults(StreamingContext context)
         {
             var defaults = new DisplaySettings();
+            Edge = defaults.Edge;
             FontSize = defaults.FontSize;
             LineGap = defaults.LineGap;
             LeaveMs = defaults.LeaveMs;
         }
 
         public double LineHeight { get { return Math.Ceiling(FontSize * 1.25) + LineGap; } }
+        public bool OnSide { get { return Edge == "left" || Edge == "right"; } }
 
         public DisplaySettings Normalized()
         {
             return new DisplaySettings {
+                Edge = OnSide || Edge == "bottom" ? Edge : "top",
                 Position = Double.IsNaN(Position) ? 50 : Math.Min(100, Math.Max(0, Position)),
                 Width = Math.Min(1200, Math.Max(360, Width)),
                 Height = Math.Min(900, Math.Max(250, Height)),
@@ -79,7 +83,7 @@ namespace IslandNote
 
         internal sealed class DisplayDialog : Window
         {
-            const double LayoutHeight = 486, ReadingHeight = 362;
+            const double LayoutHeight = 528, ReadingHeight = 362;
             readonly StackPanel layout = new StackPanel(), reading = new StackPanel();
             readonly Brush mint = new SolidColorBrush(Color.FromRgb(136, 230, 197));
             readonly Brush muted = new SolidColorBrush(Color.FromRgb(172, 181, 192));
@@ -87,6 +91,8 @@ namespace IslandNote
             readonly Style buttonStyle;
             internal readonly Slider position, width, height, hoverMs, leaveMs, fontSize, lineGap, transparency;
             internal readonly Button layoutTab, readingTab, reset, cancel, save;
+            internal readonly UniformGrid edges = new UniformGrid { Columns = 4 };
+            string edge;
             internal Action<DisplaySettings> Preview;
             internal Action<DisplaySettings> Save;
 
@@ -138,7 +144,17 @@ namespace IslandNote
                 contents.Children.Add(layout);
                 contents.Children.Add(reading);
                 SelectPage(false);
-                position = AddSlider(layout, "顶部位置", 0, 100, 1, initial.Position, delegate(double v) {
+                var dock = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+                dock.Children.Add(new TextBlock { Text = "停靠边缘", VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 12, 0) });
+                dock.Children.Add(edges);
+                layout.Children.Add(dock);
+                AddEdge("top", "顶部");
+                AddEdge("bottom", "底部");
+                AddEdge("left", "左侧");
+                AddEdge("right", "右侧");
+                SelectEdge(initial.Edge);
+                position = AddSlider(layout, "沿边位置", 0, 100, 1, initial.Position, delegate(double v) {
                     return v == 50 ? "居中  ·  50%" : v.ToString("0") + "%";
                 });
                 // Keep existing dimensions when only editing appearance on a smaller monitor.
@@ -164,6 +180,7 @@ namespace IslandNote
                 contents.Children.Add(actions);
                 reset.Click += delegate {
                     var defaults = new DisplaySettings();
+                    SelectEdge(defaults.Edge);
                     position.Value = defaults.Position;
                     width.Value = defaults.Width;
                     height.Value = defaults.Height;
@@ -187,9 +204,28 @@ namespace IslandNote
 
             DisplaySettings Values()
             {
-                return new DisplaySettings { Position = position.Value, Width = (int)width.Value,
+                return new DisplaySettings { Edge = edge, Position = position.Value, Width = (int)width.Value,
                     Height = (int)height.Value, HoverMs = (int)hoverMs.Value, LeaveMs = (int)leaveMs.Value,
                     FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value };
+            }
+
+            void AddEdge(string value, string label)
+            {
+                var button = new Button { Content = label, Tag = value, Style = buttonStyle };
+                button.Click += delegate { SelectEdge(value); };
+                edges.Children.Add(button);
+            }
+
+            void SelectEdge(string value)
+            {
+                edge = value;
+                foreach (Button button in edges.Children)
+                {
+                    bool selected = (string)button.Tag == value;
+                    button.Background = selected ? accent : Brushes.Transparent;
+                    button.Foreground = selected ? mint : muted;
+                }
+                if (Preview != null) Preview(Values());
             }
 
             void SelectPage(bool showReading)
