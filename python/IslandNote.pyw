@@ -28,7 +28,6 @@ RUN_NAME = "IslandNote-Python"
 EDGE_HEIGHT = 3
 POLL_MS = 28
 OPEN_MS = 70
-LEAVE_MS = 300
 
 # The Tk transparent-color window is layered on Windows. The preview should
 # neither accept focus nor intercept a click intended for a browser tab below.
@@ -42,6 +41,9 @@ user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = wintypes.LONG
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 user32.SetWindowLongW.restype = wintypes.LONG
+set_window_owner = user32["SetWindowLongPtrW" if ctypes.sizeof(wintypes.HWND) == 8 else "SetWindowLongW"]
+set_window_owner.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.HWND]
+set_window_owner.restype = wintypes.HWND
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetForegroundWindow.restype = wintypes.HWND
 
@@ -143,6 +145,109 @@ def check_data(path, history):
     raise ValueError("没有可用的便签备份，未覆盖原文件。")
 
 
+class Foreground(tk.Toplevel):
+    """Keep the text opaque over a translucent, fully interactive Tk window.
+
+    Tk's -alpha normally fades all controls. A colour-keyed, click-through
+    window paints just their foreground. The peer shares the Text buffer,
+    formatting and link tags, without duplicating the document or its undo log.
+    """
+    def __init__(self, island):
+        super().__init__(island.root, bg=BG)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True, "-transparentcolor", BG)
+        self.body = island.body
+        self.peer = self._w + ".ink"
+        # Tk can replay undo through the newest peer, which must therefore be
+        # writable. Disable input bindings and focus instead of disabling edits.
+        self.body.peer_create(self.peer, state="normal", bg=BG, fg=FG, takefocus=False,
+                              exportselection=False, highlightthickness=0, borderwidth=0,
+                              wrap="char", selectbackground=TINT, inactiveselectbackground=TINT)
+        self.tk.call("bindtags", self.peer, ())
+        self.peer_style = None
+        self.entry = island.entry
+        self.title_ink = tk.Entry(self, textvariable=island.title, font=self.entry.cget("font"),
+                                  bg=BG, fg=FG, bd=0, selectbackground=TINT,
+                                  exportselection=False, takefocus=False)
+        self.bar = island.bar
+        self.thumb = tk.Frame(self, bg="#555d69")
+        self.labels = {}
+        for frame in (island.heading.master, island.status.master, island.empty):
+            for widget in frame.winfo_children():
+                if isinstance(widget, tk.Label):
+                    self.labels[widget] = tk.Label(self, **{
+                        key: widget.cget(key) for key in ("font", "anchor", "padx", "pady")})
+        self.update_idletasks()
+        self.hwnd = user32.GetAncestor(self.winfo_id(), 2)
+        # Keep ink above its owner even when the user clicks the underlying editor.
+        set_window_owner(self.hwnd, -8, island.hwnd)  # GWLP_HWNDPARENT
+        style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+        user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, style | PREVIEW_FLAGS)
+
+    def bounds(self, widget):
+        x = y = 0
+        child = widget
+        while child is not self.master:
+            x += child.winfo_x()
+            y += child.winfo_y()
+            child = child.master
+        return ("-x", x, "-y", y, "-width", widget.winfo_width(), "-height", widget.winfo_height())
+
+    def refresh(self):
+        self.geometry(self.master.winfo_geometry())
+        for source, label in self.labels.items():
+            if source.winfo_ismapped():
+                label.configure(text=source.cget("text"), fg=source.cget("fg"), bg=source.cget("bg"))
+                self.tk.call("place", label, *self.bounds(source))
+            else:
+                label.place_forget()
+        if self.entry.winfo_ismapped():
+            self.tk.call("place", self.title_ink, *self.bounds(self.entry))
+            self.title_ink.xview(self.entry.index("@0"))
+            if self.entry.selection_present():
+                self.title_ink.selection_range(self.entry.index("sel.first"), self.entry.index("sel.last"))
+            else:
+                self.title_ink.selection_clear()
+        else:
+            self.title_ink.place_forget()
+        if self.body.winfo_ismapped():
+            style = tuple(arg for key in ("font", "spacing1", "spacing2", "spacing3", "padx", "pady")
+                          for arg in ("-" + key, self.body.cget(key)))
+            if style != self.peer_style:
+                self.tk.call(self.peer, "configure", *style)
+                self.peer_style = style
+            self.tk.call("place", self.peer, *self.bounds(self.body))
+        else:
+            self.tk.call("place", "forget", self.peer)
+        if not self.winfo_ismapped():
+            self.update_idletasks()
+            user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
+        self.sync_view()
+
+    def sync_view(self):
+        if self.bar.find_all() and self.bar.winfo_ismapped():
+            x, y, right, bottom = self.bar.coords("all")
+            _, left, _, top, *_ = self.bounds(self.bar)
+            self.thumb.place(x=left+x, y=top+y, width=right-x, height=bottom-y)
+        else:
+            self.thumb.place_forget()
+        if self.body.winfo_ismapped():
+            # Tk measures wrapped lines lazily in each view. Fractions can differ
+            # for a long note, so align the first visible line and its pixel offset.
+            first = self.body.index("@0,0")
+            line = self.body.dlineinfo(first)
+            if line:
+                self.tk.call(self.peer, "yview", first)
+                target = self.tk.call(self.peer, "dlineinfo", first)
+                if target and target[1] != line[1]:
+                    self.tk.call(self.peer, "yview", "scroll", target[1] - line[1], "pixels")
+            self.tk.call(self.peer, "tag", "remove", "sel", "1.0", "end")
+            selection = self.body.tag_ranges("sel")
+            if selection:
+                self.tk.call(self.peer, "tag", "add", "sel", *selection)
+
+
 class Island:
     def __init__(self, root, path, history=None):
         self.root, self.path = root, path
@@ -161,6 +266,7 @@ class Island:
         self.dirty = self.error = False
         self.hover_job = self.leave_job = self.anim_job = self.save_job = self.toast_job = None
         self.progress = 0.0
+        self.foreground = self.foreground_job = self.settings_dialog = None
         self.title = tk.StringVar(root)
         self.title.trace_add("write", self.changed)
         root.title("便签岛 · IslandNote")
@@ -182,6 +288,7 @@ class Island:
         self.canvas.pack(fill="both", expand=True)
         self.card = tk.Frame(root, bg=BG)
         self.build()
+        self.style_body()
         self.read()
         root.bind("<Enter>", self.enter)
         root.bind("<Leave>", self.leave)
@@ -199,7 +306,7 @@ class Island:
     def stop_jobs(self, event):
         if event.widget is self.root:
             for job in ("pointer_job", "backup_job", "hover_job", "leave_job",
-                        "anim_job", "save_job", "toast_job"):
+                        "anim_job", "save_job", "toast_job", "foreground_job"):
                 self.cancel(job)
 
     def save_version(self, force=False):
@@ -285,8 +392,38 @@ class Island:
             h = min(h, area.bottom)
         return display.limits(int(w / self.scale), int(max(1, h-4) / self.scale))
 
+    def style_body(self):
+        gap = self.px(self.display.line_gap)
+        # spacing2 applies to soft wraps, spacing3 + spacing1 to explicit newlines.
+        self.body.configure(font=self.font(self.display.font_size), spacing1=gap//2,
+                            spacing2=gap, spacing3=gap-gap//2)
+
+    def refresh_foreground(self, event=None):
+        if self.open and self.display.transparency and self.foreground_job is None:
+            self.foreground_job = self.root.after_idle(self.paint_foreground)
+
+    def paint_foreground(self):
+        try:
+            if self.foreground is None:
+                self.foreground = Foreground(self)
+            self.foreground.refresh()
+            if self.settings_dialog and self.settings_dialog.winfo_ismapped():
+                self.settings_dialog.lift(self.foreground)
+        finally:
+            self.foreground_job = None
+
+    def show_foreground(self, enabled):
+        self.cancel("foreground_job")
+        if enabled:
+            self.refresh_foreground()
+        elif self.foreground is not None:
+            self.foreground.withdraw()
+
     def preview_display(self, prefs):
+        old = self.display
         self.display = prefs
+        if (old.font_size, old.line_gap) != (prefs.font_size, prefs.line_gap):
+            self.style_body()
         self.width, self.height = self.px(prefs.width), self.px(prefs.height)
         if self.open:
             self.draw(1)
@@ -302,18 +439,21 @@ class Island:
         try:
             dialog = display.SettingsDialog(self.root, self.display, self.size_limits(),
                                             self.px, self.font, self.preview_display, self.settings_path)
+            self.settings_dialog = dialog
             dialog.show()
             if dialog.saved:
                 self.toast("显示设置已保存")
             if self.editing:
                 self.body.focus_set()
         finally:
+            self.settings_dialog = None
             self.busy = False
             self.leave()
 
     def place_card(self):
         self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
                         height=self.height-self.px(18))
+        self.show_foreground(bool(self.display.transparency))
 
     def caption(self, limit):
         text = self.note["title"].strip() or "随手记"
@@ -321,6 +461,7 @@ class Island:
 
     def draw(self, progress):
         self.progress = progress
+        self.root.attributes("-alpha", 1 - progress * self.display.transparency / 100)
         w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
         left = self.display.left(self.root.winfo_screenwidth(), w)
         self.root.geometry(f"{w}x{h}+{left}+0")
@@ -415,7 +556,11 @@ class Island:
         if self.phase == "preview":
             self.hide()
         elif self.open and not self.pinned and not self.busy and self.leave_job is None:
-            self.leave_job = self.root.after(LEAVE_MS, self.collapse)
+            if self.display.leave_ms:
+                self.leave_job = self.root.after(self.display.leave_ms, self.collapse)
+            else:
+                # Let pending menu commands (including opening settings) run first.
+                self.leave_job = self.root.after_idle(self.collapse)
 
     def expand(self):
         self.hover_job = None
@@ -443,6 +588,7 @@ class Island:
             self.remember()
         self.finish()
         self.phase = "closing"
+        self.show_foreground(False)
         self.preview_style(True)
         self.animate(False)
 
@@ -461,8 +607,11 @@ class Island:
             bg = TINT if accent else BG
             b = tk.Label(frame, text=text, cursor="hand2", font=self.font(13, accent),
                          padx=p(9), pady=p(6), bg=bg, fg=ACCENT if accent else FG)
-            b.bind("<Enter>", lambda e: b.configure(bg=HOVER))
-            b.bind("<Leave>", lambda e: b.configure(bg=bg))
+            def highlight(color):
+                b.configure(bg=color)
+                self.refresh_foreground()
+            b.bind("<Enter>", lambda e: highlight(HOVER))
+            b.bind("<Leave>", lambda e: highlight(bg))
             b.bind("<Button-1>", lambda e: action())
             if side:
                 b.pack(side=side)
@@ -477,6 +626,8 @@ class Island:
         self.entry = tk.Entry(top, font=self.font(16, True), fg=FG, bg=BG, bd=0, insertbackground=ACCENT,
                               textvariable=self.title, selectbackground=TINT)
         self.entry.bind("<Return>", lambda e: self.body.focus_set())
+        for event in ("<KeyRelease>", "<ButtonRelease-1>", "<B1-Motion>"):
+            self.entry.bind(event, self.refresh_foreground)
         self.content = tk.Frame(self.card, bg=BG)
         self.content.grid(row=2, sticky="nsew", pady=p(10))
         self.content.columnconfigure(0, weight=1)
@@ -486,9 +637,9 @@ class Island:
         self.bar.bind("<Configure>", lambda e: self.scrolled(*self.body.yview()))
         for action in ("<Button-1>", "<B1-Motion>"):
             self.bar.bind(action, lambda e: self.body.yview_moveto(e.y / self.bar.winfo_height()))
-        self.body = tk.Text(self.content, font=self.font(15), bg=BG, fg=FG, cursor="xterm",
-                            bd=0, height=1, width=1, wrap="char", spacing1=p(3), spacing2=p(5),
-                            spacing3=p(3), padx=p(3), insertbackground=ACCENT, selectbackground=TINT,
+        self.body = tk.Text(self.content, bg=BG, fg=FG, cursor="xterm",
+                            bd=0, height=1, width=1, wrap="char",
+                            padx=p(3), insertbackground=ACCENT, selectbackground=TINT,
                             highlightthickness=0, undo=True, maxundo=100, yscrollcommand=self.scrolled)
         self.body.tag_configure("link", foreground=ACCENT, underline=True)
         self.body.tag_bind("link", "<Enter>", lambda e: self.body.configure(cursor="hand2"))
@@ -497,6 +648,8 @@ class Island:
         self.body.bind("<Control-Return>", lambda e: self.finish())
         self.body.bind("<Control-Tab>", lambda e: self.step(1))
         self.body.bind("<<Modified>>", self.modified)
+        self.body.bind("<<Selection>>", self.refresh_foreground)
+        self.root.bind("<Configure>", self.refresh_foreground)
         self.body.bind("<<Paste>>", lambda e: None if self.editing else self.paste())
         self.empty = tk.Frame(self.content, bg=BG)
         tk.Label(self.empty, text="把常看的内容放在这里", font=self.font(17, True), bg=BG, fg=FG).pack()
@@ -546,6 +699,8 @@ class Island:
         if b - a < .999:
             h = self.bar.winfo_height()
             self.bar.create_rectangle(2, a*h, self.px(6), max(b*h, a*h+6), outline="", fill="#555d69")
+        if self.display.transparency and self.foreground is not None and self.open:
+            self.foreground.sync_view()
 
     def restore(self):
         if not self.editing:
@@ -674,16 +829,19 @@ class Island:
         if self.backup_error:
             msg = "备份失败，请检查目录"
         self.status.configure(text="保存失败，请检查磁盘" if self.error else msg)
+        self.refresh_foreground()
 
     def toast(self, msg):
         if not self.error:
             self.cancel("toast_job")
             self.status.configure(text=msg)
+            self.refresh_foreground()
             self.toast_job = self.root.after(1800, self.update_status)
 
     def pin(self):
         self.pinned = not self.pinned
         self.pin_button.configure(text="已固定" if self.pinned else "固定", fg=ACCENT if self.pinned else FG)
+        self.refresh_foreground()
         if not self.pinned:
             self.leave()
 

@@ -1,4 +1,6 @@
 """Use disposable settings and a real, offscreen Tk window. No mouse or keyboard automation."""
+import ctypes
+from ctypes import wintypes
 import json
 from pathlib import Path
 import runpy
@@ -12,7 +14,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import display_settings as display
 
-Island = runpy.run_path(str(Path(__file__).with_name("IslandNote.pyw")))["Island"]
+app = runpy.run_path(str(Path(__file__).with_name("IslandNote.pyw")))
+Island = app["Island"]
 
 
 class PreferencesTests(unittest.TestCase):
@@ -27,10 +30,17 @@ class PreferencesTests(unittest.TestCase):
             path.write_text('{"position":102,"width":1600,"height":2,"dwell_ms":9999}')
             self.assertEqual(display.load(path, bounds), display.Display(100, 1024, 250, 2000))
             self.assertEqual(display.load(path, display.limits(300, 200)).width, 300)
-            prefs = display.Display(23, 500, 300, 700)
+            path.write_text('{"font_size":99,"line_gap":-1,"transparency":995,"leave_ms":-1}')
+            self.assertEqual(display.load(path, bounds), display.Display(
+                font_size=32, line_gap=0, transparency=85, leave_ms=0))
+            path.write_text('{"font_size":false,"line_gap":null,"transparency":[],"leave_ms":"1"}')
+            self.assertEqual(display.load(path, bounds), display.Display())
+            prefs = display.Display(23, 500, 300, 700, 18, 0, 55, 0)
             prefs.save(path)
             self.assertEqual(display.load(path, bounds), prefs)
-            self.assertEqual(set(json.loads(path.read_text())), {"position", "width", "height", "dwell_ms"})
+            self.assertEqual(set(json.loads(path.read_text())), {
+                "position", "width", "height", "dwell_ms", "font_size", "line_gap",
+                "transparency", "leave_ms"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):
@@ -41,6 +51,76 @@ class PreferencesTests(unittest.TestCase):
             self.assertLessEqual(large, small)
             self.assertLessEqual(small+168, large+900)
             self.assertLessEqual(large+900, 1667)
+
+    def test_transparent_reader_and_editor(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            prefs = display.Display(dwell_ms=100, font_size=22, line_gap=13, transparency=70, leave_ms=0)
+            prefs.save(folder / "settings.json")
+            path = folder / "notes.json"
+            text = "https://example.org/\n" + ("自动换行的长文。" * 18 + "\n") * 120
+            app["save"](path, [{"title": "test", "body": text, "offset": 0}], 0)
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            errors = []
+            root.report_callback_exception = lambda kind, exc, tb: errors.append(exc)
+            island = Island(root, path)
+            geometry = root.geometry
+            root.geometry = lambda size: geometry(size.split("+", 1)[0] + "+5000+5000")
+            island.inside = island.at_top = lambda: True
+
+            def pump(ms):
+                done = tk.BooleanVar(root)
+                root.after(ms, lambda: done.set(True))
+                root.wait_variable(done)
+                if errors:
+                    raise errors[0]
+
+            pump(410)
+            ink, body = island.foreground, island.body
+            self.assertTrue(island.open and ink.winfo_ismapped())
+            self.assertTrue(ink.thumb.winfo_ismapped())
+            self.assertAlmostEqual(root.attributes("-alpha"), .30, delta=.01)
+            self.assertEqual(ink.attributes("-alpha"), 1)
+            flags = app["user32"].GetWindowLongW(ink.hwnd, app["GWL_EXSTYLE"])
+            self.assertEqual(flags & app["PREVIEW_FLAGS"], app["PREVIEW_FLAGS"])
+            self.assertNotEqual(app["user32"].GetForegroundWindow(), ink.hwnd)
+            self.assertNotEqual(app["user32"].GetForegroundWindow(), island.hwnd)
+            self.assertEqual(root.tk.call(ink.peer, "get", "1.0", "end-1c"), text)
+            x, y, *_ = body.bbox("1.0")
+            with patch("webbrowser.open", return_value=True) as launch:
+                for event in ("<Motion>", "<Button-1>", "<ButtonRelease-1>"):
+                    body.event_generate(event, x=x+1, y=y+1)
+                launch.assert_called_once_with("https://example.org/")
+            body.yview_moveto(.55)
+            body.yview_scroll(13, "pixels")
+            pump(110)
+            first = body.index("@0,0")
+            self.assertTrue(body.compare(first, ">", "1.0"))
+            self.assertEqual(root.tk.call(ink.peer, "dlineinfo", first), body.dlineinfo(first))
+            body.tag_add("sel", first, first+"+3c")
+            pump(60)
+            self.assertEqual(str(root.tk.call(ink.peer, "index", "sel.first")), first)
+            island.edit(heading=True)
+            pump(60)
+            self.assertTrue(ink.title_ink.winfo_ismapped())
+            self.assertEqual(ink.title_ink.get(), "test")
+            island.edit()
+            body.insert("end", "more")
+            pump(80)
+            # Win32 ownership keeps the transparent layer above the focused editor.
+            get_window = app["user32"]["GetWindow"]
+            get_window.argtypes = [wintypes.HWND, ctypes.c_uint]
+            get_window.restype = wintypes.HWND
+            self.assertEqual(get_window(ink.hwnd, 4), island.hwnd)  # GW_OWNER
+            self.assertEqual(root.tk.call(ink.peer, "get", "end-5c", "end-1c"), "more")
+            body.edit_undo()
+            self.assertEqual(body.get("1.0", "end-1c"), text)
+            island.inside = island.at_top = lambda: False
+            island.leave()
+            pump(150)
+            self.assertEqual(island.phase, "hidden")
+            self.assertFalse(ink.winfo_ismapped())
 
     def test_real_dialog_and_dwell(self):
         with TemporaryDirectory() as tmp:
@@ -94,13 +174,23 @@ class PreferencesTests(unittest.TestCase):
             def cancel(dialog):
                 dialog.controls["position"].set(0)
                 dialog.controls["height"].set(280)
+                dialog.tabs[1].invoke()
+                dialog.controls["font_size"].set(32)
+                dialog.controls["line_gap"].set(21)
+                dialog.controls["transparency"].set(85)
                 dialog.update_idletasks()
+                self.assertTrue(dialog.controls["font_size"].track.winfo_ismapped())
+                self.assertAlmostEqual(root.attributes("-alpha"), .15, delta=.01)
+                self.assertEqual(int(island.body.cget("spacing2")), island.px(21))
+                self.assertTrue(island.foreground.winfo_ismapped())
                 self.assertEqual(island.display.position, 0)
                 self.assertEqual(root.winfo_height(), island.px(280))
                 dialog.cancel()
 
             use_dialog(cancel)
             self.assertEqual(island.display, defaults)
+            self.assertEqual(root.attributes("-alpha"), 1)
+            self.assertFalse(island.foreground.winfo_ismapped())
             self.assertFalse(island.settings_path.exists())
 
             def save(dialog):
@@ -109,10 +199,15 @@ class PreferencesTests(unittest.TestCase):
                 dialog.controls["width"].text.set("445")
                 dialog.controls["height"].text.set("310")
                 dialog.controls["dwell_ms"].text.set("0.85")
+                dialog.controls["leave_ms"].text.set("0.65")
+                dialog.tabs[1].invoke()
+                dialog.controls["font_size"].text.set("19")
+                dialog.controls["line_gap"].text.set("9")
+                dialog.controls["transparency"].text.set("55")
                 dialog.accept()
 
             use_dialog(save)
-            expected = display.Display(100, 445, 310, 850)
+            expected = display.Display(100, 445, 310, 850, 19, 9, 55, 650)
             self.assertEqual(island.display, expected)
             self.assertEqual(display.load(island.settings_path, island.size_limits()), expected)
             self.assertEqual(root.winfo_width(), island.px(445))
@@ -129,6 +224,31 @@ class PreferencesTests(unittest.TestCase):
                 pump(15)
             self.assertTrue(island.open)
             self.assertGreaterEqual(time.monotonic() - start, .85)
+            pump(100)
+            self.assertTrue(island.foreground.winfo_ismapped())
+            self.assertEqual(island.foreground.winfo_geometry(), root.winfo_geometry())
+            self.assertAlmostEqual(root.attributes("-alpha"), .45, delta=.01)
+            self.assertEqual(int(island.body.cget("spacing1")) + int(island.body.cget("spacing3")),
+                             island.px(9))
+            self.assertEqual(root.tk.call("font", "actual", island.body.cget("font"), "-size"),
+                             root.tk.call("font", "actual", island.font(19), "-size"))
+            cursor[1] = 2000
+            pump(430)
+            self.assertTrue(island.open)
+            cursor[1] = 1
+            pump(320)
+            self.assertTrue(island.open)
+            island.pin()
+            cursor[1] = 2000
+            pump(710)
+            self.assertTrue(island.open)
+            island.pin()
+            pump(810)
+            self.assertFalse(island.open)
+            self.assertFalse(island.foreground.winfo_ismapped())
+            cursor[1] = 1
+            pump(1100)
+            self.assertTrue(island.open)
 
             def reset(dialog):
                 dialog.defaults()

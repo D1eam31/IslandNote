@@ -118,12 +118,26 @@ namespace IslandNote
             UpdateStatus();
         }
 
+        void ApplyAppearance()
+        {
+            // Tint the shell only. Text, links and controls remain fully opaque.
+            var shell = Get<Border>("Shell");
+            var brush = shell.Background.Clone();
+            brush.Opacity = 1 - preferences.Transparency / 100.0;
+            shell.Background = brush;
+            editor.FontSize = reader.FontSize = preferences.FontSize;
+            TextBlock.SetLineHeight(editor, preferences.LineHeight);
+            reader.Document.FontSize = preferences.FontSize;
+            reader.Document.LineHeight = preferences.LineHeight;
+        }
+
         // Plain text only. Link ranges refer to the exact pasted string, including CRLFs.
         FlowDocument Document(string text)
         {
-            var doc = new FlowDocument { PagePadding = new Thickness(0), FontSize = 15,
+            var doc = new FlowDocument { PagePadding = new Thickness(0), FontSize = preferences.FontSize,
+                LineHeight = preferences.LineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                 FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), Foreground = new SolidColorBrush(Color.FromRgb(228,231,237)) };
-            var p = new Paragraph { Margin = new Thickness(0), LineHeight = 25, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+            var p = new Paragraph { Margin = new Thickness(0) };
             int offset = 0;
             links = 0;
             foreach (WebLink match in Links.Find(text))

@@ -108,9 +108,9 @@
             <Grid Margin="0,12,0,12">
               <RichTextBox Name="Reader" IsReadOnly="True" IsDocumentEnabled="True" BorderThickness="0" Background="Transparent"
                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0"
-                           Foreground="#E4E7ED" SelectionBrush="#548F85" FontSize="15" />
+                           Foreground="#E4E7ED" SelectionBrush="#548F85" />
               <TextBox Name="Editor" Visibility="Collapsed" AcceptsReturn="True" TextWrapping="Wrap"
-                       VerticalScrollBarVisibility="Auto" FontSize="15" TextBlock.LineHeight="25" SpellCheck.IsEnabled="False"/>
+                       VerticalScrollBarVisibility="Auto" TextBlock.LineStackingStrategy="BlockLineHeight" SpellCheck.IsEnabled="False"/>
               <StackPanel Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
                 <TextBlock Text="把常看的内容放在这里" FontWeight="SemiBold" HorizontalAlignment="Center" FontSize="17"/>
                 <TextBlock Text="移入展开，移开收起。正文中的网址可以直接打开。" Foreground="{StaticResource Sub}" Margin="0,9,0,20" TextAlignment="Center" TextWrapping="Wrap"/>

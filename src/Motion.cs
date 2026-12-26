@@ -141,6 +141,8 @@ namespace IslandNote
         {
             Rect area = workArea();
             hover.Interval = TimeSpan.FromMilliseconds(preferences.HoverMs);
+            leave.Interval = TimeSpan.FromMilliseconds(preferences.LeaveMs);
+            ApplyAppearance();
             Width = Math.Min(preferences.Width, area.Width);
             Height = Math.Min(preferences.Height, area.Height);
             Left = area.Left + (area.Width - Width) * preferences.Position / 100;

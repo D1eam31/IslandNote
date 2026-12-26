@@ -14,6 +14,10 @@ class Display:
     width: int = 472
     height: int = 372
     dwell_ms: int = 400
+    font_size: int = 15
+    line_gap: int = 6
+    transparency: int = 0
+    leave_ms: int = 300
 
     def left(self, screen_width, current_width):
         # Both the capsule and the expanded panel stay on the same relative anchor.
@@ -26,7 +30,9 @@ class Display:
 def limits(width, height):
     w, h = min(1200, max(1, width)), min(900, max(1, height))
     return {"position": (0, 100), "width": (min(360, w), w),
-            "height": (min(250, h), h), "dwell_ms": (100, 2000)}
+            "height": (min(250, h), h), "dwell_ms": (100, 2000),
+            "font_size": (11, 32), "line_gap": (0, 24),
+            "transparency": (0, 85), "leave_ms": (0, 5000)}
 
 
 def bounded(values, bounds):
@@ -56,11 +62,12 @@ class Control:
     def __init__(self, parent, key, title, unit, value, bounds, px, font, changed):
         self.key, self.changed, self.px = key, changed, px
         self.low, self.high = bounds
-        self.step = 50 if key == "dwell_ms" else 1
+        self.seconds = key.endswith("_ms")
+        self.step = 50 if self.seconds else 1
         self.value = value
         row = tk.Frame(parent, bg=BG)
         row.pack(fill="x", pady=px(6))
-        tk.Label(row, text=title, font=font(13, True), width=8, anchor="w",
+        tk.Label(row, text=title, font=font(13, True), width=11, anchor="w",
                  fg=FG, bg=BG).pack(side="left")
         field = tk.Frame(row, bg=CARD, padx=px(7), pady=px(5))
         field.pack(side="right", padx=(px(11), 0))
@@ -103,7 +110,7 @@ class Control:
 
     def set(self, value, notify=True):
         self.value = min(self.high, max(self.low, value))
-        self.text.set(f"{self.value / 1000:.2f}" if self.key == "dwell_ms" else str(self.value))
+        self.text.set(f"{self.value / 1000:.2f}" if self.seconds else str(self.value))
         self.paint()
         if notify:
             self.changed()
@@ -118,15 +125,15 @@ class Control:
         self.set(self.value + direction*self.step)
         return "break"
 
-    def commit(self):
+    def commit(self, notify=True):
         try:
             number = float(self.text.get().strip())
             if not math.isfinite(number):
                 raise ValueError
-            value = (round(number*20)*50 if self.key == "dwell_ms" else round(number))
+            value = round(number*20)*50 if self.seconds else round(number)
         except (ValueError, OverflowError):
             value = self.value
-        self.set(value)
+        self.set(value, notify and value != self.value)
 
     def apply_entry(self, event):
         self.commit()
@@ -152,14 +159,37 @@ class SettingsDialog(tk.Toplevel):
         tk.Label(frame, text="显示设置", font=font(18, True), fg=FG, bg=BG).pack(anchor="w")
         tk.Label(frame, text="拖动滑块预览效果，也可以输入数值后按回车。",
                  font=font(12), fg=SUB, bg=BG).pack(anchor="w", pady=(px(3), px(10)))
-        self.controls = {}
-        for name, title, unit in (("position", "顶部位置", "%"), ("width", "展开宽度", "px"),
-                                  ("height", "展开高度", "px"), ("dwell_ms", "悬停时间", "秒")):
-            self.controls[name] = Control(frame, name, title, unit, getattr(current, name),
-                                          bounds[name], px, font, self.changed)
-        tk.Label(frame, text="位置从左至右，50% 居中。悬停时间为开始展开前的等待时间。",
-                 font=font(11), fg=SUB, bg=BG, justify="left", wraplength=px(375)).pack(
-                     anchor="w", pady=(px(3), px(15)))
+        tabs = tk.Frame(frame, bg=CARD)
+        tabs.pack(fill="x", pady=(0, px(6)))
+        content = tk.Frame(frame, bg=BG)
+        content.pack(fill="x")
+        self.controls, self.pages, self.tabs = {}, [], []
+        groups = (
+            ("位置与时间", (("position", "顶部位置", "%"), ("width", "展开宽度", "px"),
+                            ("height", "展开高度", "px"), ("dwell_ms", "悬停展开时间", "秒"),
+                            ("leave_ms", "移开收起时间", "秒")),
+             "顶部位置 50% 为居中。收起时间设为 0 秒时，鼠标移开就开始收起。"),
+            ("阅读外观", (("font_size", "正文字号", "px"), ("line_gap", "行间距", "px"),
+                          ("transparency", "背景透明度", "%")),
+             "行间距是每行之间增加的空白。透明度越高，背景越淡。"))
+        for i, (label, fields, hint) in enumerate(groups):
+            tab = tk.Button(tabs, text=label, command=lambda i=i: self.select(i),
+                            cursor="hand2", font=font(13, True), relief="flat", bd=0, pady=px(5),
+                            activebackground="#38434d", activeforeground=FG)
+            tab.pack(side="left", fill="x", expand=True)
+            self.tabs.append(tab)
+            page = tk.Frame(content, bg=BG)
+            page.grid(row=0, column=0, sticky="nsew")
+            self.pages.append(page)
+            for name, title, unit in fields:
+                self.controls[name] = Control(page, name, title, unit, getattr(current, name),
+                                              bounds[name], px, font, self.changed)
+            tk.Label(page, text=hint, font=font(11), fg=SUB, bg=BG, justify="left",
+                     wraplength=px(375)).pack(anchor="w", pady=(px(3), px(15)))
+        # Changing pages should not move the action buttons.
+        self.update_idletasks()
+        content.grid_rowconfigure(0, minsize=content.winfo_reqheight())
+        self.select(0)
         tk.Frame(frame, height=1, bg="#313940").pack(fill="x")
         buttons = tk.Frame(frame, bg=BG)
         buttons.pack(fill="x", pady=(px(15), 0))
@@ -183,6 +213,16 @@ class SettingsDialog(tk.Toplevel):
             y = min(parent.winfo_height()+px(50), sh-height-px(70))
         self.geometry(f"+{max(0,x)}+{max(px(32),y)}")
 
+    def select(self, index):
+        for i, tab in enumerate(self.tabs):
+            tab.configure(bg=MINT if i == index else CARD, fg="#0d3329" if i == index else SUB)
+            if i == index:
+                self.pages[i].grid()
+            else:
+                self.pages[i].grid_remove()
+        if self.winfo_ismapped():
+            self.tabs[index].focus_set()
+
     def show(self):
         self.deiconify()
         self.lift()
@@ -204,7 +244,8 @@ class SettingsDialog(tk.Toplevel):
 
     def accept(self):
         for control in self.controls.values():
-            control.commit()
+            control.commit(notify=False)
+        self.changed()
         try:
             self.current().save(self.path)
         except OSError:

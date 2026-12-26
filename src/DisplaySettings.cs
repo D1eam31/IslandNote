@@ -3,6 +3,7 @@ using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -15,6 +16,23 @@ namespace IslandNote
         [DataMember(Name = "width", IsRequired = true)] public int Width = 466;
         [DataMember(Name = "height", IsRequired = true)] public int Height = 365;
         [DataMember(Name = "hover_ms", IsRequired = true)] public int HoverMs = 400;
+        [DataMember(Name = "font_size")] public int FontSize = 15;
+        [DataMember(Name = "line_gap")] public int LineGap = 6;
+        [DataMember(Name = "transparency")] public int Transparency;
+        [DataMember(Name = "leave_ms")] public int LeaveMs = 300;
+
+        // DataContractJsonSerializer skips field initializers. Older files have only
+        // the four layout fields, and zero is a valid gap or close delay.
+        [OnDeserializing]
+        void SetDefaults(StreamingContext context)
+        {
+            var defaults = new DisplaySettings();
+            FontSize = defaults.FontSize;
+            LineGap = defaults.LineGap;
+            LeaveMs = defaults.LeaveMs;
+        }
+
+        public double LineHeight { get { return Math.Ceiling(FontSize * 1.25) + LineGap; } }
 
         public DisplaySettings Normalized()
         {
@@ -22,7 +40,11 @@ namespace IslandNote
                 Position = Double.IsNaN(Position) ? 50 : Math.Min(100, Math.Max(0, Position)),
                 Width = Math.Min(1200, Math.Max(360, Width)),
                 Height = Math.Min(900, Math.Max(250, Height)),
-                HoverMs = Math.Min(2000, Math.Max(100, HoverMs))
+                HoverMs = Math.Min(2000, Math.Max(100, HoverMs)),
+                FontSize = Math.Min(32, Math.Max(11, FontSize)),
+                LineGap = Math.Min(24, Math.Max(0, LineGap)),
+                Transparency = Math.Min(85, Math.Max(0, Transparency)),
+                LeaveMs = Math.Min(5000, Math.Max(0, LeaveMs))
             };
         }
     }
@@ -57,12 +79,14 @@ namespace IslandNote
 
         internal sealed class DisplayDialog : Window
         {
-            readonly StackPanel contents = new StackPanel();
+            const double LayoutHeight = 486, ReadingHeight = 362;
+            readonly StackPanel layout = new StackPanel(), reading = new StackPanel();
             readonly Brush mint = new SolidColorBrush(Color.FromRgb(136, 230, 197));
             readonly Brush muted = new SolidColorBrush(Color.FromRgb(172, 181, 192));
+            readonly Brush accent = new SolidColorBrush(Color.FromRgb(32, 59, 52));
             readonly Style buttonStyle;
-            internal readonly Slider position, width, height, hoverMs;
-            internal readonly Button reset, cancel, save;
+            internal readonly Slider position, width, height, hoverMs, leaveMs, fontSize, lineGap, transparency;
+            internal readonly Button layoutTab, readingTab, reset, cancel, save;
             internal Action<DisplaySettings> Preview;
             internal Action<DisplaySettings> Save;
 
@@ -80,7 +104,8 @@ namespace IslandNote
                 FontFamily = new FontFamily("Microsoft YaHei UI");
                 FontSize = 13;
                 Width = Math.Min(352, area.Width);
-                Height = Math.Min(374, area.Height);
+                MaxHeight = area.Height;
+                Height = Math.Min(LayoutHeight, area.Height);
                 // Keep the preview visible when possible. The title is a drag handle.
                 double side = owner.Left + owner.Width / 2 < area.Left + area.Width / 2
                     ? owner.Left + owner.Width + 12 : owner.Left - Width - 12;
@@ -88,6 +113,7 @@ namespace IslandNote
                 Top = Math.Min(area.Bottom - Height, area.Top +
                     (Left < owner.Left + owner.Width && Left + Width > owner.Left ? owner.Height + 8 : 12));
                 buttonStyle = (Style)owner.root.Resources[typeof(Button)];
+                var contents = new StackPanel();
                 Content = new Border {
                     Background = new SolidColorBrush(Color.FromRgb(20, 22, 27)),
                     BorderBrush = new SolidColorBrush(Color.FromRgb(56, 61, 70)),
@@ -101,18 +127,36 @@ namespace IslandNote
                 contents.Children.Add(title);
                 contents.Children.Add(new TextBlock { Text = "拖动滑块实时预览，取消可还原本次调整。", Foreground = muted,
                     FontSize = 12, Margin = new Thickness(0, 5, 0, 3) });
-                position = AddSlider("顶部位置", 0, 100, 1, initial.Position, delegate(double v) {
+                var tabs = new UniformGrid { Columns = 2, Margin = new Thickness(0, 10, 0, 0) };
+                layoutTab = new Button { Content = "位置与时间", Style = buttonStyle };
+                readingTab = new Button { Content = "阅读外观", Style = buttonStyle };
+                layoutTab.Click += delegate { SelectPage(false); };
+                readingTab.Click += delegate { SelectPage(true); };
+                tabs.Children.Add(layoutTab);
+                tabs.Children.Add(readingTab);
+                contents.Children.Add(tabs);
+                contents.Children.Add(layout);
+                contents.Children.Add(reading);
+                SelectPage(false);
+                position = AddSlider(layout, "顶部位置", 0, 100, 1, initial.Position, delegate(double v) {
                     return v == 50 ? "居中  ·  50%" : v.ToString("0") + "%";
                 });
-                width = AddSlider("展开宽度", 360, Math.Min(1200, area.Width), 1, initial.Width, Pixels);
-                height = AddSlider("展开高度", 250, Math.Min(900, area.Height), 1, initial.Height, Pixels);
-                hoverMs = AddSlider("悬停时间", 100, 2000, 50, initial.HoverMs,
-                    delegate(double v) { return (v / 1000).ToString("0.##") + " 秒"; });
+                // Keep existing dimensions when only editing appearance on a smaller monitor.
+                double maxWidth = Math.Min(1200, Math.Max(initial.Width, area.Width));
+                double maxHeight = Math.Min(900, Math.Max(initial.Height, area.Height));
+                width = AddSlider(layout, "展开宽度", 360, maxWidth, 1, initial.Width, Pixels);
+                height = AddSlider(layout, "展开高度", 250, maxHeight, 1, initial.Height, Pixels);
+                hoverMs = AddSlider(layout, "悬停展开时间", 100, 2000, 50, initial.HoverMs, Seconds);
+                leaveMs = AddSlider(layout, "移开收起时间", 0, 5000, 50, initial.LeaveMs, Seconds);
+                fontSize = AddSlider(reading, "正文字号", 11, 32, 1, initial.FontSize, Pixels);
+                lineGap = AddSlider(reading, "行间距", 0, 24, 1, initial.LineGap, Pixels);
+                transparency = AddSlider(reading, "背景透明度", 0, 85, 1, initial.Transparency,
+                    delegate(double v) { return v.ToString("0") + "%"; });
 
                 var actions = new DockPanel { Margin = new Thickness(0, 21, 0, 0), LastChildFill = false };
                 reset = ActionButton("恢复默认", Dock.Left, actions);
                 save = ActionButton("保存", Dock.Right, actions);
-                save.Background = new SolidColorBrush(Color.FromRgb(32, 59, 52));
+                save.Background = accent;
                 save.Foreground = mint;
                 save.IsDefault = true;
                 cancel = ActionButton("取消", Dock.Right, actions);
@@ -124,6 +168,10 @@ namespace IslandNote
                     width.Value = defaults.Width;
                     height.Value = defaults.Height;
                     hoverMs.Value = defaults.HoverMs;
+                    leaveMs.Value = defaults.LeaveMs;
+                    fontSize.Value = defaults.FontSize;
+                    lineGap.Value = defaults.LineGap;
+                    transparency.Value = defaults.Transparency;
                 };
                 cancel.Click += delegate { DialogResult = false; };
                 save.Click += delegate {
@@ -140,12 +188,25 @@ namespace IslandNote
             DisplaySettings Values()
             {
                 return new DisplaySettings { Position = position.Value, Width = (int)width.Value,
-                    Height = (int)height.Value, HoverMs = (int)hoverMs.Value };
+                    Height = (int)height.Value, HoverMs = (int)hoverMs.Value, LeaveMs = (int)leaveMs.Value,
+                    FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value };
+            }
+
+            void SelectPage(bool showReading)
+            {
+                layout.Visibility = ShowIf(!showReading);
+                reading.Visibility = ShowIf(showReading);
+                layoutTab.Background = showReading ? Brushes.Transparent : accent;
+                layoutTab.Foreground = showReading ? muted : mint;
+                readingTab.Background = showReading ? accent : Brushes.Transparent;
+                readingTab.Foreground = showReading ? mint : muted;
+                Height = Math.Min(showReading ? ReadingHeight : LayoutHeight, MaxHeight);
             }
 
             static string Pixels(double value) { return value.ToString("0") + " 像素"; }
+            static string Seconds(double value) { return value == 0 ? "立即" : (value / 1000).ToString("0.##") + " 秒"; }
 
-            Slider AddSlider(string label, double min, double max, double step, double initial,
+            Slider AddSlider(StackPanel contents, string label, double min, double max, double step, double initial,
                              Func<double, string> format)
             {
                 var row = new Grid { Margin = new Thickness(0, 15, 0, 4) };

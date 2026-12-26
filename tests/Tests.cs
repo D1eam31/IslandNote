@@ -77,37 +77,91 @@ namespace IslandNote
             Expect(store.LoadSettings(.75).Position == 75, "legacy position migration");
             Rect area = new Rect(-30000, -30000, 1360, 800);
             workArea = delegate { return area; };
+            var shell = Get<Border>("Shell");
+            var document = reader.Document;
             InteractWithSettings(delegate(DisplayDialog dialog) {
                 dialog.position.Value = 0;
                 dialog.width.Value = 550;
                 dialog.height.Value = 430;
                 dialog.hoverMs.Value = 750;
+                dialog.leaveMs.Value = 5000;
                 Expect(Left == area.Left && Width == 550 && Height == 430, "live preview");
                 Expect(OverCapsule(new Point(0, 0), EdgeHeight), "left edge trigger");
-                Expect(hover.Interval.TotalMilliseconds == 750, "live hover");
+                Expect(hover.Interval.TotalMilliseconds == 750 && leave.Interval.TotalMilliseconds == 5000, "live delays");
+                Expect(dialog.leaveMs.IsVisible && !dialog.fontSize.IsVisible, "layout tab");
+                dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Expect(!dialog.leaveMs.IsVisible && dialog.fontSize.IsVisible, "reading tab");
+                dialog.fontSize.Value = 32;
+                dialog.lineGap.Value = 24;
+                dialog.transparency.Value = 85;
+                Expect(reader.Document == document && document.FontSize == 32 && document.Blocks.FirstBlock.LineHeight == 64,
+                    "preview updates reading view in place");
+                Expect(editor.FontSize == 32 && TextBlock.GetLineHeight(editor) == 64, "editing style preview");
+                Expect(Math.Abs(shell.Background.Opacity - .15) < .001 && shell.Opacity == 1 && panel.Opacity == 1,
+                    "only the background becomes transparent");
                 dialog.cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
             Expect(preferences.Position == 50 && Width == 466 && Height == 365 &&
-                hover.Interval.TotalMilliseconds == 400 && !File.Exists(config), "cancel rollback");
+                hover.Interval.TotalMilliseconds == 400 && leave.Interval.TotalMilliseconds == 300 &&
+                document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1 &&
+                !File.Exists(config), "cancel rollback");
             InteractWithSettings(delegate(DisplayDialog dialog) {
                 dialog.width.Value = 360;
                 dialog.height.Value = 250;
+                dialog.leaveMs.Value = 0;
+                dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                dialog.fontSize.Value = 11;
+                dialog.lineGap.Value = 0;
+                dialog.transparency.Value = 20;
                 dialog.reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Expect(Width == 466 && Height == 365, "restore defaults");
+                Expect(Width == 466 && Height == 365 && leave.Interval.TotalMilliseconds == 300 &&
+                    document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1, "restore defaults");
+                dialog.fontSize.Value = 20;
+                dialog.lineGap.Value = 10;
+                dialog.transparency.Value = 45;
+                dialog.layoutTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 dialog.position.Value = 100;
                 dialog.width.Value = 600;
                 dialog.height.Value = 400;
                 dialog.hoverMs.Value = 150;
+                dialog.leaveMs.Value = 600;
                 dialog.save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
             var saved = new Storage(folder).LoadSettings(.1);
             Expect(saved.Position == 100 && saved.Width == 600 && saved.Height == 400 &&
-                   saved.HoverMs == 150 && Left + Width == area.Right, "settings saved");
+                saved.HoverMs == 150 && Left + Width == area.Right && saved.FontSize == 20 && saved.LineGap == 10 &&
+                saved.Transparency == 45 && saved.LeaveMs == 600, "settings saved");
             Expect(OverCapsule(new Point(Width - 1, 1), EdgeHeight) &&
                    !OverCapsule(new Point(Width / 2, 1), EdgeHeight), "right edge trigger");
             Expect(original.SequenceEqual(File.ReadAllBytes(notes)), "settings do not rewrite notes");
+            Edit(false);
+            editor.ScrollToHome();
+            Pump(120);
+            double spacing = editor.GetRectFromCharacterIndex(editor.GetCharacterIndexFromLineIndex(1)).Y -
+                editor.GetRectFromCharacterIndex(0).Y;
+            Expect(Math.Abs(spacing - saved.LineHeight) < 1, "editor rendered line height " + spacing);
+            editor.Select(1, 2);
+            InteractWithSettings(delegate(DisplayDialog dialog) {
+                dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                dialog.fontSize.Value = 24;
+                dialog.lineGap.Value = 0;
+                Expect(editor.FontSize == 24 && TextBlock.GetLineHeight(editor) == 30, "live typography while editing");
+                dialog.cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Expect(editing && editor.SelectionStart == 1 && editor.SelectionLength == 2 &&
+                editor.FontSize == 20 && editor.Text == Current.Body, "preview preserves edits and selection");
+            Finish();
+            Expect(reader.Document.FontSize == 20 && reader.Document.LineHeight == 35, "new document uses saved style");
             SetPin(false);
-            Collapse();
+            Pump(415);
+            Expect(expanded && leave.IsEnabled, "custom delay keeps window open");
+            Point cursor = new Point(40, 40);
+            cursorPosition = delegate { return cursor; };
+            Pump(300);
+            Expect(expanded && !leave.IsEnabled, "coming back cancels close");
+            cursor = new Point(-10, -10);
+            Pump(730);
+            Expect(!expanded && !IsVisible, "custom close delay elapsed");
             var right = new Point(Width - 1, 1);
             cursorPosition = delegate { return right; };
             Pump(95);
@@ -117,8 +171,22 @@ namespace IslandNote
             area = new Rect(-30000, -30000, 480, 325);
             PositionWindow();
             Expect(Width == 480 && Height == 325, "work area clamping");
+            SetPin(true);
+            InteractWithSettings(delegate(DisplayDialog dialog) {
+                Expect(dialog.Height <= area.Height && dialog.Width <= area.Width, "small-screen settings");
+                dialog.leaveMs.Value = 0;
+                dialog.save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            cursorPosition = delegate { return new Point(-10, -10); };
+            Pump(90);
+            Expect(expanded && !leave.IsEnabled, "pin overrides immediate close");
+            SetPin(false);
+            Pump(95);
+            Expect(!expanded && !IsVisible, "zero delay closes immediately");
             CenterIsland();
-            Expect(store.LoadSettings(0).Position == 50, "center persists");
+            saved = store.LoadSettings(0);
+            Expect(saved.Position == 50 && saved.Width == 600 && saved.Height == 400 &&
+                saved.FontSize == 20 && saved.LeaveMs == 0, "centering and monitor changes preserve other settings");
             File.WriteAllText(config, "{");
             Expect(store.LoadSettings(.65).Position == 65, "invalid settings recover");
         }

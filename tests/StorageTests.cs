@@ -23,6 +23,20 @@ namespace IslandNote
                 Check(book.Notes.Count == 1 && book.Notes[0].Body == "" &&
                     book.Notes[0].Title == "" && book.Position == .5, "empty defaults");
 
+                string config = Path.Combine(folder, "settings.json");
+                File.WriteAllText(config, "{\"position\":28.5,\"width\":520,\"height\":380,\"hover_ms\":650}");
+                var settings = store.LoadSettings(.5);
+                Check(settings.Position == 28.5 && settings.Width == 520 && settings.Height == 380 &&
+                    settings.HoverMs == 650 && settings.FontSize == 15 && settings.LineGap == 6 &&
+                    settings.Transparency == 0 && settings.LeaveMs == 300, "pre-upgrade display settings");
+                store.SaveSettings(new DisplaySettings { FontSize = 100, LineGap = 0, Transparency = 90, LeaveMs = 0 });
+                settings = store.LoadSettings(.5);
+                Check(settings.FontSize == 32 && settings.LineGap == 0 && settings.Transparency == 85 &&
+                    settings.LeaveMs == 0, "display limits and explicit zeros");
+                settings = new DisplaySettings { FontSize = 0, LineGap = 100, Transparency = -1, LeaveMs = 9000 }.Normalized();
+                Check(settings.FontSize == 11 && settings.LineGap == 24 && settings.Transparency == 0 &&
+                    settings.LeaveMs == 5000, "other display limits");
+
                 string body = "微信 👋\r\n\0\u001f\"\\\t" + new string('字', 200000);
                 book.Notes[0].Body = body;
                 book.Notes.Add(new Note { Title = "网页", Body = "https://example.org", Offset = 42.5 });
