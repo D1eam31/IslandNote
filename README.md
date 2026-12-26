@@ -32,21 +32,31 @@ WPF 版还可拖动左上角的薄荷绿色图标调整横向位置，双击图�
 
 ## 数据与隐私
 
-应用只在主动粘贴时取用剪贴板文字，不读取聊天数据库，不同步便签，不需要登录。打开链接会将对应网址交给浏览器。便签保存在本机用户目录，文件为明文，请妥善保管。
+应用只在主动粘贴时取用剪贴板文字，不读取聊天数据库，不同步便签，不需要登录。打开链接会将对应网址交给浏览器。便签和备份均是本机明文文件，请妥善保管。
 
 | 版本 | 数据路径 |
 | --- | --- |
-| Python | `%LOCALAPPDATA%\IslandNote-Python\notes.json` |
+| Python 默认模式 | `%LOCALAPPDATA%\IslandNote-Python\notes.json`，备份在相邻的 `backup` 目录 |
+| Python 便携模式 | 程序根目录下的 `data\notes.json`，备份在根目录下的 `backup` |
 | WPF | `%LOCALAPPDATA%\IslandNote\notes.json`，另有上一次保存的 `notes.json.bak` |
 
 两个版本的格式互相独立，可用「复制全文」和「粘贴」转移文字。备份时先退出应用，再复制对应的数据目录。仓库不包含个人便签和本机快捷方式。
+
+### Python 便携模式与版本恢复
+
+保留 python 目录内的 IslandNote.pyw 和 backup.py。在 python 目录的上一级创建 IslandNote.portable 标记文件，即可使用便携模式。切换前先退出程序并迁移原有的 notes.json。标记文件、个人数据和备份均已在 Git 中忽略。
+
+- 首次保存时备份。之后在启动和每个整点检查，文件有变化才保存，每个自然小时最多生成一份自动备份。
+- 「…」菜单提供「立即备份」「打开备份文件夹」「从备份恢复…」。恢复会替换全部便签，删除和恢复前会备份已保存的当前数据。
+- 保留最近 60 个带时间戳的版本，手动和操作前的备份也计入。迁移原件 migration-original.json 和隔离的损坏文件不参与轮换。
+- 主文件缺失或损坏时，会在启动时提示恢复最近可读的备份。拒绝恢复会退出程序，保留原文件。若要防止硬盘故障，请另将备份目录复制到其他设备。
 
 ## 测试与源码
 
 从项目根目录运行以下命令。GUI 测试需要 Windows 桌面会话。
 
 ```bat
-python -B python\test_island.py -v
+python -B -m unittest discover -s python -v
 build.cmd test
 ```
 

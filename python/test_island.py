@@ -3,10 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import runpy
 import os
+import sys
 import tkinter as tk
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 app = runpy.run_path(str(Path(__file__).with_name("IslandNote.pyw")))
 Island, links = app["Island"], app["links"]
 load, save = app["load"], app["save"]
@@ -22,8 +24,34 @@ class NoteTests(unittest.TestCase):
                 root.destroy()
 
             with patch.object(tk.Tk, "mainloop", session), patch("tkinter.messagebox.showerror") as error:
-                app["main"]()
+                app["main"](Path(directory))
                 error.assert_not_called()
+
+    def test_portable_startup_and_recovery(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "IslandNote.portable").touch()
+            data, history = app["directories"](home)
+            self.assertEqual((data, history), (home / "data", home / "backup"))
+            path = data / "notes.json"
+            save(path, [{"title": "测试", "body": "便签内容"}], 0)
+            original = path.read_bytes()
+            def session(root):
+                root.update_idletasks()
+                self.assertTrue((data / "instance.lock").exists())
+                self.assertEqual(app["backup"].versions(history)[0].read_bytes(), original)
+                root.destroy()
+            with patch.object(tk.Tk, "mainloop", session), patch("tkinter.messagebox.showerror") as error:
+                app["main"](home)
+                error.assert_not_called()
+            path.write_bytes(b"{")
+            with patch("tkinter.messagebox.askyesno", return_value=False):
+                self.assertFalse(app["check_data"](path, history))
+                self.assertEqual(path.read_bytes(), b"{")
+            with patch("tkinter.messagebox.askyesno", return_value=True):
+                self.assertTrue(app["check_data"](path, history))
+                self.assertEqual(path.read_bytes(), original)
+                self.assertTrue(list(history.glob("damaged-*.json")))
 
     def test_urls(self):
         sample = "微信：https://mp.weixin.qq.com/s?a=1&b=x%20y#ok。\n（www.test.com）[链接](https://a.com/b_(c))"
@@ -111,6 +139,19 @@ class NoteTests(unittest.TestCase):
             self.assertFalse(island.open)
             self.assertEqual(load(path)[1], 0)
             self.assertEqual(load(path)[0][1]["title"], "便签标题")
+            island.manual_backup()
+            versions = app["backup"].versions
+            first = versions(island.history)[0]
+            self.assertEqual(first.read_bytes(), path.read_bytes())
+            with patch("tkinter.messagebox.askyesno", return_value=True):
+                island.delete()
+                self.assertEqual(len(load(path)[0]), 1)
+                self.assertEqual(versions(island.history)[0].read_bytes(), first.read_bytes())
+                with patch("tkinter.filedialog.askopenfilename", return_value=str(first)):
+                    island.restore_version()
+                self.assertEqual(len(island.notes), 2)
+                self.assertEqual(path.read_bytes(), first.read_bytes())
+                self.assertEqual(len(load(versions(island.history)[0])[0]), 1)
 
 
 if __name__ == "__main__":

@@ -10,3 +10,7 @@ notes.json*
 __pycache__/
 *.pyc
 *.lnk
+/data/
+/backup/
+/IslandNote.portable
+instance.lock

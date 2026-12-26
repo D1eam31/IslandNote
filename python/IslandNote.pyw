@@ -1,16 +1,18 @@
-"""IslandNote for Windows. Standalone Python/Tk implementation, standard library only."""
+"""IslandNote for Windows. Python/Tk and a local backup module, standard library only."""
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import time
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from urllib.parse import urlsplit
 import webbrowser
 import winreg
+
+import backup
 
 
 BG, FG, SUB = "#121418", "#f2f5f8", "#acb5c0"
@@ -78,35 +80,50 @@ def blank():
 def load(path):
     if not path.exists():
         return [blank()], 0
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("notes"), list) or not data["notes"]:
-        raise ValueError("便签列表无效")
-    for note in data["notes"]:
-        if not isinstance(note, dict) or not all(isinstance(note.get(k), str) for k in ("title", "body")):
-            raise ValueError("便签内容无效")
-        offset = note.get("offset", 0)
-        note["offset"] = offset if isinstance(offset, (int, float)) and 0 <= offset <= 1 else 0
-    i = data.get("selected", 0)
-    return data["notes"], i if isinstance(i, int) and 0 <= i < len(data["notes"]) else 0
+    return backup.decode(path.read_bytes())
 
 
 def save(path, notes, selected):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = Path(f.name)
+    raw = json.dumps({"notes": notes, "selected": selected}, ensure_ascii=False).encode("utf-8")
+    backup.write_atomic(path, raw)
+
+
+def directories(home):
+    # A marker travels with portable installations. Existing installations keep their old folder.
+    if (home / "IslandNote.portable").is_file():
+        return home / "data", home / "backup"
+    folder = Path(os.environ["LOCALAPPDATA"]) / "IslandNote-Python"
+    return folder, folder / "backup"
+
+
+def check_data(path, history):
     try:
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump({"notes": notes, "selected": selected}, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+        backup.decode(path.read_bytes())
+        return True
+    except FileNotFoundError:
+        if not backup.available(history):
+            return True
+        reason = "找不到便签文件。"
+    except ValueError:
+        reason = "便签文件损坏。原文件将另存到备份目录。"
+    for source in backup.available(history):
+        try:
+            backup.decode(source.read_bytes())
+        except (ValueError, OSError):
+            continue
+        if not messagebox.askyesno("恢复便签", reason + "\n恢复最近可用的备份吗？\n" + source.name,
+                                   default="no"):
+            return False
+        backup.restore(path, history, source)
+        return True
+    raise ValueError("没有可用的便签备份，未覆盖原文件。")
 
 
 class Island:
-    def __init__(self, root, path):
+    def __init__(self, root, path, history=None):
         self.root, self.path = root, path
+        self.history = history or path.parent / "backup"
+        self.backup_error = False
         self.notes, self.i = load(path)
         self.scale = max(1, root.winfo_fpixels("1i") / 96)
         self.width = min(self.px(472), root.winfo_screenwidth() - 12)
@@ -138,6 +155,68 @@ class Island:
         root.bind("<Escape>", lambda e: self.finish() if self.editing else self.collapse(True))
         root.bind("<Alt-F4>", lambda e: self.close())
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.hourly_backup()
+
+    def save_version(self, force=False):
+        try:
+            result = backup.snapshot(self.path, self.history, force=force)
+            self.backup_error = False
+            return result
+        except (OSError, ValueError):
+            self.backup_error = True
+            return None
+        finally:
+            self.update_status()
+
+    def hourly_backup(self):
+        self.save_version()
+        now = datetime.now()
+        next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        self.root.after(int((next_hour - now).total_seconds() * 1000) + 1000, self.hourly_backup)
+
+    def manual_backup(self):
+        self.remember()
+        self.flush()
+        if self.error:
+            return
+        if self.save_version(force=True):
+            self.toast("已备份到本机")
+        elif not self.backup_error:
+            self.toast("还没有保存的便签")
+
+    def open_history(self):
+        try:
+            self.history.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(self.history))
+        except OSError:
+            self.toast("无法打开备份目录")
+
+    def restore_version(self):
+        self.busy = True
+        try:
+            self.remember()
+            self.flush()
+            if self.error:
+                return
+            if not backup.available(self.history):
+                self.toast("还没有可用备份")
+                return
+            choice = filedialog.askopenfilename(parent=self.root, title="选择便签岛备份",
+                                                initialdir=str(self.history), filetypes=[("便签备份", "*.json")])
+            if not choice:
+                return
+            source = Path(choice)
+            if messagebox.askyesno("恢复便签", "用以下版本替换全部便签吗？\n" + source.name +
+                                   "\n恢复前将备份当前内容。", default="no", parent=self.root):
+                self.notes, self.i = backup.restore(self.path, self.history, source)
+                self.backup_error = False
+                self.read()
+                self.toast("已恢复便签")
+        except (OSError, ValueError):
+            messagebox.showerror("恢复失败", "请检查备份文件和目录权限。当前便签未被替换。", parent=self.root)
+        finally:
+            self.busy = False
+            self.leave()
 
     @property
     def note(self):
@@ -299,6 +378,10 @@ class Island:
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
         self.popup.add_command(label="删除当前便签…", command=self.delete)
         self.popup.add_separator()
+        self.popup.add_command(label="立即备份", command=self.manual_backup)
+        self.popup.add_command(label="打开备份文件夹", command=self.open_history)
+        self.popup.add_command(label="从备份恢复…", command=self.restore_version)
+        self.popup.add_separator()
         self.startup = tk.BooleanVar(self.root)
         self.popup.add_checkbutton(label="开机启动", variable=self.startup, command=self.set_startup)
         self.popup.add_command(label="退出便签岛", command=lambda: self.root.after_idle(self.close))
@@ -428,8 +511,11 @@ class Island:
         self.snapshot()
         if self.dirty:
             try:
+                first_save = not self.path.exists()
                 save(self.path, self.notes, self.i)
                 self.dirty = self.error = False
+                if first_save:
+                    self.save_version()
             except (OSError, ValueError):
                 self.error = True
         self.update_status()
@@ -443,6 +529,8 @@ class Island:
             msg = f"{len(self.note['body'])} 字符"
             if self.targets:
                 msg += f"  ·  {len(self.targets)} 个链接"
+        if self.backup_error:
+            msg = "备份失败，请检查目录"
         self.status.configure(text="保存失败，请检查磁盘" if self.error else msg)
 
     def toast(self, msg):
@@ -475,12 +563,19 @@ class Island:
         self.busy = True
         self.snapshot()
         if messagebox.askyesno("删除便签", "确定删除当前便签及正文吗？", default="no", parent=self.root):
+            self.flush()
+            if self.error or (self.path.exists() and self.save_version(force=True) is None):
+                messagebox.showerror("未删除", "保存或备份失败，已保留便签。", parent=self.root)
+                self.busy = False
+                self.leave()
+                return
             self.notes.pop(self.i)
             if not self.notes:
                 self.notes.append(blank())
             self.i = min(self.i, len(self.notes)-1)
             self.read()
             self.changed()
+            self.flush()
         self.busy = False
         self.leave()
 
@@ -531,11 +626,11 @@ class Island:
         self.root.destroy()
 
 
-def main():
+def main(home=None):
     import msvcrt
     root = tk.Tk()
     root.withdraw()
-    folder = Path(os.environ["LOCALAPPDATA"]) / "IslandNote-Python"
+    folder, history = directories(home or Path(__file__).resolve().parents[1])
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / "instance.lock").open("a+b") as lock:
@@ -545,7 +640,10 @@ def main():
             except OSError:
                 messagebox.showinfo("便签岛", "便签岛已启动。请把鼠标移到主屏幕顶部中间。")
                 return
-            island = Island(root, folder / "notes.json")
+            path = folder / "notes.json"
+            if not check_data(path, history):
+                return
+            island = Island(root, path, history)
             root.deiconify()
             root.mainloop()
     except (OSError, ValueError, tk.TclError) as exc:
