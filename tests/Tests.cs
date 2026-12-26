@@ -21,7 +21,7 @@ namespace IslandNote
             using (var stream = typeof(Tests).Assembly.GetManifestResourceStream("Island.xaml")
                 ?? File.OpenRead(Path.GetFullPath("src/Island.xaml")))
                 Island.CheckWindow(stream);
-            Console.WriteLine("PASS WPF edge dwell, pass-through, editing, links, pin, hide, scroll and restart");
+            Console.WriteLine("PASS WPF edge dwell, pass-through, editing, links, pin, hide, scroll, settings and restart");
         }
     }
 
@@ -54,6 +54,73 @@ namespace IslandNote
         void ClickButton(string name)
         {
             Btn(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        void InteractWithSettings(Action<DisplayDialog> interact)
+        {
+            Exception failure = null;
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                var dialog = OwnedWindows.OfType<DisplayDialog>().Single();
+                try { interact(dialog); }
+                catch (Exception ex) { failure = ex; }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }));
+            ShowSettings();
+            if (failure != null) throw failure;
+        }
+
+        void CheckSettings(string folder)
+        {
+            string config = Path.Combine(folder, "settings.json");
+            string notes = Path.Combine(folder, "notes.json");
+            byte[] original = File.ReadAllBytes(notes);
+            Expect(store.LoadSettings(.75).Position == 75, "legacy position migration");
+            Rect area = new Rect(-30000, -30000, 1360, 800);
+            workArea = delegate { return area; };
+            InteractWithSettings(delegate(DisplayDialog dialog) {
+                dialog.position.Value = 0;
+                dialog.width.Value = 550;
+                dialog.height.Value = 430;
+                dialog.hoverMs.Value = 750;
+                Expect(Left == area.Left && Width == 550 && Height == 430, "live preview");
+                Expect(OverCapsule(new Point(0, 0), EdgeHeight), "left edge trigger");
+                Expect(hover.Interval.TotalMilliseconds == 750, "live hover");
+                dialog.cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            Expect(preferences.Position == 50 && Width == 466 && Height == 365 &&
+                hover.Interval.TotalMilliseconds == 400 && !File.Exists(config), "cancel rollback");
+            InteractWithSettings(delegate(DisplayDialog dialog) {
+                dialog.width.Value = 360;
+                dialog.height.Value = 250;
+                dialog.reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Expect(Width == 466 && Height == 365, "restore defaults");
+                dialog.position.Value = 100;
+                dialog.width.Value = 600;
+                dialog.height.Value = 400;
+                dialog.hoverMs.Value = 150;
+                dialog.save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            });
+            var saved = new Storage(folder).LoadSettings(.1);
+            Expect(saved.Position == 100 && saved.Width == 600 && saved.Height == 400 &&
+                   saved.HoverMs == 150 && Left + Width == area.Right, "settings saved");
+            Expect(OverCapsule(new Point(Width - 1, 1), EdgeHeight) &&
+                   !OverCapsule(new Point(Width / 2, 1), EdgeHeight), "right edge trigger");
+            Expect(original.SequenceEqual(File.ReadAllBytes(notes)), "settings do not rewrite notes");
+            SetPin(false);
+            Collapse();
+            var right = new Point(Width - 1, 1);
+            cursorPosition = delegate { return right; };
+            Pump(95);
+            Expect(mini.IsVisible && Math.Abs(anchor.X - (Width - SmallWidth) / 2) < 1, "right preview");
+            Pump(170);
+            Expect(expanded, "custom hover applied");
+            area = new Rect(-30000, -30000, 480, 325);
+            PositionWindow();
+            Expect(Width == 480 && Height == 325, "work area clamping");
+            CenterIsland();
+            Expect(store.LoadSettings(0).Position == 50, "center persists");
+            File.WriteAllText(config, "{");
+            Expect(store.LoadSettings(.65).Position == 65, "invalid settings recover");
         }
 
         internal static void CheckWindow(Stream layout)
@@ -89,7 +156,7 @@ namespace IslandNote
                 cursor = new Point(w.Width / 2, 24);
                 Pump(90);
                 Expect(w.mini.IsVisible && !w.expanded, "shorter than dwell");
-                Pump(300);
+                Pump(375);
                 Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) == 0, "expanded panel accepts clicks");
                 Expect(w.panel.IsVisible && w.Btn("Paste").IsVisible, "empty state");
                 w.Snapshot("work/empty.png");
@@ -139,6 +206,7 @@ namespace IslandNote
                 w.Flush();
                 var copy = new Storage(folder).Load();
                 Expect(copy.Notes.Count == 2 && copy.Selected == 1 && copy.Notes[1].Offset > 350, "persisted note");
+                w.CheckSettings(folder);
             }
             finally
             {

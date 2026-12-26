@@ -15,6 +15,7 @@ import webbrowser
 import winreg
 
 import backup
+import display_settings as display
 
 
 BG, FG, SUB = "#121418", "#f2f5f8", "#acb5c0"
@@ -23,12 +24,10 @@ KEY = "#010203"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "IslandNote-Python"
 
-# The dwell plus opening animation takes about 0.4 s. No visible window is
-# needed at the edge: Tk can still query the pointer when the root is withdrawn.
+# Poll only the pointer position. No visible window is needed at the edge.
 EDGE_HEIGHT = 3
 POLL_MS = 28
-DWELL_MS = 310
-OPEN_MS = 85
+OPEN_MS = 70
 LEAVE_MS = 300
 
 # The Tk transparent-color window is layered on Windows. The preview should
@@ -152,8 +151,9 @@ class Island:
         self.backup_error = False
         self.notes, self.i = load(path)
         self.scale = max(1, root.winfo_fpixels("1i") / 96)
-        self.width = min(self.px(472), root.winfo_screenwidth() - 12)
-        self.height = min(self.px(372), root.winfo_screenheight() - 24)
+        self.settings_path = path.with_name("settings.json")
+        self.display = display.load(self.settings_path, self.size_limits())
+        self.width, self.height = self.px(self.display.width), self.px(self.display.height)
         self.small = self.px(168), self.px(34)
         self.phase = "hidden"
         self.wait_for_exit = False
@@ -188,6 +188,7 @@ class Island:
         root.bind("<Control-Return>", lambda e: self.finish())
         root.bind("<Control-n>", lambda e: self.new())
         root.bind("<Control-Tab>", lambda e: self.step(1))
+        root.bind("<Control-comma>", lambda e: self.show_settings())
         root.bind("<Escape>", lambda e: self.finish() if self.editing else self.collapse(True))
         root.bind("<Alt-F4>", lambda e: self.close())
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -277,6 +278,43 @@ class Island:
     def font(self, n, bold=False):
         return ("Microsoft YaHei UI", -self.px(n), "bold" if bold else "normal")
 
+    def size_limits(self):
+        w, h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        area = wintypes.RECT()
+        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+            h = min(h, area.bottom)
+        return display.limits(int(w / self.scale), int(max(1, h-4) / self.scale))
+
+    def preview_display(self, prefs):
+        self.display = prefs
+        self.width, self.height = self.px(prefs.width), self.px(prefs.height)
+        if self.open:
+            self.draw(1)
+            self.place_card()
+
+    def show_settings(self):
+        if not self.open or self.busy:
+            return
+        self.busy = True
+        self.cancel("leave_job")
+        self.cancel("anim_job")
+        self.remember()
+        try:
+            dialog = display.SettingsDialog(self.root, self.display, self.size_limits(),
+                                            self.px, self.font, self.preview_display, self.settings_path)
+            dialog.show()
+            if dialog.saved:
+                self.toast("显示设置已保存")
+            if self.editing:
+                self.body.focus_set()
+        finally:
+            self.busy = False
+            self.leave()
+
+    def place_card(self):
+        self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
+                        height=self.height-self.px(18))
+
     def caption(self, limit):
         text = self.note["title"].strip() or "随手记"
         return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -284,7 +322,8 @@ class Island:
     def draw(self, progress):
         self.progress = progress
         w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
-        self.root.geometry(f"{w}x{h}+{(self.root.winfo_screenwidth() - w) // 2}+0")
+        left = self.display.left(self.root.winfo_screenwidth(), w)
+        self.root.geometry(f"{w}x{h}+{left}+0")
         c = self.canvas
         c.delete("all")
         r = min(self.px(23), h // 2)
@@ -309,8 +348,7 @@ class Island:
             if t < 1:
                 self.anim_job = self.root.after(14, frame)
             elif opening:
-                self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
-                                height=self.height-self.px(18))
+                self.place_card()
                 self.root.after_idle(self.restore)
                 self.leave()
             else:
@@ -330,7 +368,7 @@ class Island:
 
     def at_top(self):
         x, y = self.root.winfo_pointerxy()
-        left = (self.root.winfo_screenwidth() - self.small[0]) // 2
+        left = self.display.left(self.root.winfo_screenwidth(), self.small[0])
         return left <= x < left + self.small[0] and 0 <= y < self.px(EDGE_HEIGHT)
 
     def preview_style(self, enabled):
@@ -347,11 +385,14 @@ class Island:
                 self.wait_for_exit = False
             elif not self.wait_for_exit:
                 self.phase = "preview"
+                # The user may have switched to a smaller monitor since launch.
+                self.width = min(self.px(self.display.width), self.root.winfo_screenwidth())
+                self.height = min(self.px(self.display.height), self.root.winfo_screenheight())
                 self.draw(0)
                 self.root.update_idletasks()
                 self.preview_style(True)
                 user32.ShowWindow(self.hwnd, SW_SHOWNOACTIVATE)
-                self.hover_job = self.root.after(DWELL_MS, self.expand)
+                self.hover_job = self.root.after(self.display.dwell_ms, self.expand)
         elif self.phase in ("preview", "open"):
             if self.inside():
                 self.enter()
@@ -459,7 +500,7 @@ class Island:
         self.body.bind("<<Paste>>", lambda e: None if self.editing else self.paste())
         self.empty = tk.Frame(self.content, bg=BG)
         tk.Label(self.empty, text="把常看的内容放在这里", font=self.font(17, True), bg=BG, fg=FG).pack()
-        tk.Label(self.empty, text="主屏顶部正中悬停约 0.4 秒展开，移开隐藏。", font=self.font(13),
+        tk.Label(self.empty, text="移到顶部悬停展开，点右上角「…」调整显示。", font=self.font(13),
                  bg=BG, fg=SUB).pack(pady=(p(6), p(18)))
         button(self.empty, "  粘贴剪贴板文字  ", self.paste, None, True).pack()
         button(bottom, "‹", lambda: self.step(-1))
@@ -475,6 +516,9 @@ class Island:
         self.popup.add_command(label="重命名", command=lambda: self.edit(True))
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
         self.popup.add_command(label="删除当前便签…", command=self.delete)
+        self.popup.add_separator()
+        self.popup.add_command(label="显示设置…", accelerator="Ctrl+,",
+                               command=lambda: self.root.after_idle(self.show_settings))
         self.popup.add_separator()
         self.popup.add_command(label="立即备份", command=self.manual_backup)
         self.popup.add_command(label="打开备份文件夹", command=self.open_history)
@@ -736,7 +780,11 @@ def main(home=None):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                messagebox.showinfo("便签岛", "便签岛已在运行。请把鼠标移到主屏顶部正中，停留约 0.4 秒。")
+                prefs = display.load(folder / "settings.json", display.limits(1200, 900))
+                x = prefs.left(root.winfo_screenwidth(), 168) + 84
+                percent = round(100*x / root.winfo_screenwidth())
+                messagebox.showinfo("便签岛", f"便签岛已在运行。请把鼠标移到主屏顶部从左往右约 {percent}% 的位置，"
+                                    f"停留 {prefs.dwell_ms / 1000:g} 秒。")
                 return
             path = folder / "notes.json"
             if not check_data(path, history):

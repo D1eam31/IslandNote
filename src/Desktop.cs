@@ -132,6 +132,8 @@ namespace IslandNote
         void ShowTools()
         {
             var menu = PopupAt(Btn("More"));
+            Option(menu, "显示设置…", ShowSettings);
+            menu.Items.Add(new Separator());
             Option(menu, "重命名", delegate { Edit(true); });
             Option(menu, "从剪贴板新建", PasteNote);
             Option(menu, "删除当前便签…", DeleteNote);
@@ -147,6 +149,7 @@ namespace IslandNote
             icon = System.Drawing.Icon.ExtractAssociatedIcon(ExePath);
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("展开并固定", null, delegate { Reveal(); });
+            menu.Items.Add("显示设置…", null, delegate { Expand(); ShowSettings(); });
             menu.Items.Add("新建便签", null, delegate { Reveal(); NewNote(); });
             menu.Items.Add("恢复居中", null, delegate { CenterIsland(); });
             menu.Items.Add(new Forms.ToolStripSeparator());

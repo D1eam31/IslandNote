@@ -12,7 +12,10 @@ namespace IslandNote
     internal sealed partial class Island
     {
         const double SmallWidth = 166, SmallHeight = 38, EdgeHeight = 3;
-        readonly DispatcherTimer pointer = Timer(32), hover = Timer(325), leave = Timer(300);
+        readonly DispatcherTimer pointer = Timer(32), hover = Timer(400), leave = Timer(300);
+        Func<Rect> workArea = delegate { return SystemParameters.WorkArea; };
+        readonly TranslateTransform anchor = new TranslateTransform();
+        DisplaySettings preferences;
         bool expanded, pinned, dragging, menuOpen, waitForExit;
         Func<Point> cursorPosition;
         double grabOffset;
@@ -42,7 +45,15 @@ namespace IslandNote
 
         bool OverCapsule(Point point, double height)
         {
-            return point.Y >= 0 && point.Y < height && Math.Abs(point.X - Width / 2) < SmallWidth / 2;
+            double left = (Width - SmallWidth) * preferences.Position / 100;
+            return point.Y >= 0 && point.Y < height && point.X >= left && point.X < left + SmallWidth;
+        }
+
+        void AlignCapsule()
+        {
+            // The hit area is centered in the window by XAML. Keep the same
+            // fraction of available screen width at each frame of expansion.
+            anchor.X = (Width - hit.ActualWidth) * (preferences.Position - 50) / 100;
         }
 
         void FollowPointer()
@@ -75,6 +86,9 @@ namespace IslandNote
 
         void SetupMotion()
         {
+            preferences = store.LoadSettings(book.Position);
+            hit.RenderTransform = anchor;
+            hit.SizeChanged += delegate { AlignCapsule(); };
             PositionWindow();
             cursorPosition = PointerInWindow;
             hit.Visibility = Visibility.Collapsed;
@@ -99,14 +113,14 @@ namespace IslandNote
             };
             handle.MouseMove += delegate(object sender, MouseEventArgs e) {
                 if (!dragging || e.LeftButton != MouseButtonState.Pressed) return;
-                Rect area = SystemParameters.WorkArea;
+                Rect area = workArea();
                 double travel = area.Width - Width;
                 if (travel <= 0) return;
-                book.Position = Math.Min(1, Math.Max(0, (Left - area.Left + e.GetPosition(this).X - grabOffset) / travel));
-                Left = area.Left + travel * book.Position;
+                preferences.Position = 100 * Math.Min(1, Math.Max(0, (Left - area.Left + e.GetPosition(this).X - grabOffset) / travel));
+                Left = area.Left + travel * preferences.Position / 100;
             };
             handle.MouseLeftButtonUp += delegate { handle.ReleaseMouseCapture(); };
-            handle.LostMouseCapture += delegate { dragging = false; Changed(); ScheduleClose(); };
+            handle.LostMouseCapture += delegate { dragging = false; PersistPosition(); ScheduleClose(); };
         }
 
         void SystemChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -115,17 +129,25 @@ namespace IslandNote
                 Dispatcher.BeginInvoke(new Action(PositionWindow));
         }
 
-        void CenterIsland() { book.Position = .5; PositionWindow(); Changed(); }
+        void PersistPosition()
+        {
+            try { store.SaveSettings(preferences); }
+            catch (Exception) { Toast("未能保存显示位置"); }
+        }
+
+        void CenterIsland() { preferences.Position = 50; PositionWindow(); PersistPosition(); }
 
         void PositionWindow()
         {
-            Rect area = SystemParameters.WorkArea;
-            Width = Math.Min(466, area.Width);
-            Height = Math.Min(365, area.Height);
-            Left = area.Left + (area.Width - Width) * book.Position;
+            Rect area = workArea();
+            hover.Interval = TimeSpan.FromMilliseconds(preferences.HoverMs);
+            Width = Math.Min(preferences.Width, area.Width);
+            Height = Math.Min(preferences.Height, area.Height);
+            Left = area.Left + (area.Width - Width) * preferences.Position / 100;
             Top = area.Top;
             panel.Width = Width - 2;
             panel.Height = Height - 7;
+            AlignCapsule();
             if (expanded) ResizeIsland(true, false);
         }
 

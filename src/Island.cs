@@ -163,7 +163,7 @@ namespace IslandNote
 
         void Scrolled(object sender, ScrollChangedEventArgs e)
         {
-            if (!expanded || restoring || editing || !reader.IsVisible || e.VerticalChange == 0) return;
+            if (!expanded || modal || restoring || editing || !reader.IsVisible || e.VerticalChange == 0) return;
             Current.Offset = Math.Max(0, e.VerticalOffset);
             Changed();
         }

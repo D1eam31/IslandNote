@@ -35,6 +35,7 @@ namespace IslandNote
     {
         private readonly string folder, path, backup;
         private readonly DataContractJsonSerializer json = new DataContractJsonSerializer(typeof(Notebook));
+        private readonly DataContractJsonSerializer settingsJson = new DataContractJsonSerializer(typeof(DisplaySettings));
         private bool loadFailed;
 
         public string RecoveryPath { get; private set; }
@@ -112,17 +113,44 @@ namespace IslandNote
         {
             if (loadFailed) throw new InvalidOperationException("读取便签失败，已阻止覆盖原文件。");
             Normalize(book);
+            WriteFile(path, backup, json, book);
+        }
+
+        public DisplaySettings LoadSettings(double legacyPosition)
+        {
+            try
+            {
+                using (var stream = File.OpenRead(Path.Combine(folder, "settings.json")))
+                {
+                    var settings = (DisplaySettings)settingsJson.ReadObject(stream);
+                    if (settings != null) return settings.Normalized();
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (SerializationException) { }
+            catch (XmlException) { }
+            return new DisplaySettings { Position = legacyPosition * 100 };
+        }
+
+        public void SaveSettings(DisplaySettings settings)
+        {
+            WriteFile(Path.Combine(folder, "settings.json"), null, settingsJson, settings.Normalized());
+        }
+
+        private void WriteFile(string destination, string prior, DataContractJsonSerializer serializer, object value)
+        {
             Directory.CreateDirectory(folder);
-            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 using (FileStream stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    json.WriteObject(stream, book);
+                    serializer.WriteObject(stream, value);
                     stream.Flush(true);
                 }
-                if (File.Exists(path)) File.Replace(temp, path, backup);
-                else File.Move(temp, path);
+                if (File.Exists(destination)) File.Replace(temp, destination, prior);
+                else File.Move(temp, destination);
             }
             finally
             {

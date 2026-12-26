@@ -1,0 +1,218 @@
+"""Display preferences and the preview dialog. Never read or write the note document."""
+from dataclasses import asdict, dataclass
+import json
+import math
+import tkinter as tk
+from tkinter import messagebox
+
+import backup
+
+
+@dataclass(frozen=True)
+class Display:
+    position: int = 50
+    width: int = 472
+    height: int = 372
+    dwell_ms: int = 400
+
+    def left(self, screen_width, current_width):
+        # Both the capsule and the expanded panel stay on the same relative anchor.
+        return max(0, screen_width - current_width) * self.position // 100
+
+    def save(self, path):
+        backup.write_atomic(path, json.dumps(asdict(self), indent=2).encode("utf-8"))
+
+
+def limits(width, height):
+    w, h = min(1200, max(1, width)), min(900, max(1, height))
+    return {"position": (0, 100), "width": (min(360, w), w),
+            "height": (min(250, h), h), "dwell_ms": (100, 2000)}
+
+
+def bounded(values, bounds):
+    result = {}
+    for name, default in asdict(Display()).items():
+        low, high = bounds[name]
+        value = values.get(name)
+        if type(value) is not int:
+            value = default
+        result[name] = max(low, min(high, value))
+    return Display(**result)
+
+
+def load(path, bounds):
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        obj = None
+    return bounded(obj if isinstance(obj, dict) else {}, bounds)
+
+
+BG, CARD, FG, SUB, MINT = "#14171c", "#1e242b", "#f2f5f8", "#adb8c5", "#87e6c5"
+
+
+class Control:
+    """A slider with an editable value. Delay is shown in seconds but stored in ms."""
+    def __init__(self, parent, key, title, unit, value, bounds, px, font, changed):
+        self.key, self.changed, self.px = key, changed, px
+        self.low, self.high = bounds
+        self.step = 50 if key == "dwell_ms" else 1
+        self.value = value
+        row = tk.Frame(parent, bg=BG)
+        row.pack(fill="x", pady=px(6))
+        tk.Label(row, text=title, font=font(13, True), width=8, anchor="w",
+                 fg=FG, bg=BG).pack(side="left")
+        field = tk.Frame(row, bg=CARD, padx=px(7), pady=px(5))
+        field.pack(side="right", padx=(px(11), 0))
+        self.text = tk.StringVar(parent)
+        self.entry = tk.Entry(field, textvariable=self.text, font=font(13), width=5,
+                              relief="flat", bd=0, bg=CARD, fg=FG, insertbackground=MINT,
+                              justify="right", selectbackground="#316b5c")
+        self.entry.pack(side="left")
+        tk.Label(field, text=unit, font=font(11), bg=CARD, fg=SUB, width=3).pack(side="left")
+        self.track = tk.Canvas(row, bg=BG, width=px(180), height=px(32), highlightthickness=0,
+                               takefocus=True, cursor="hand2")
+        self.track.pack(side="left", fill="x", expand=True)
+        for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
+            self.track.bind(event, self.paint)
+        for event in ("<Button-1>", "<B1-Motion>"):
+            self.track.bind(event, self.slide)
+        for widget in (self.entry, self.track):
+            widget.bind("<Up>", lambda e: self.adjust(1))
+            widget.bind("<Down>", lambda e: self.adjust(-1))
+        self.track.bind("<Right>", lambda e: self.adjust(1))
+        self.track.bind("<Left>", lambda e: self.adjust(-1))
+        self.entry.bind("<FocusOut>", lambda e: self.commit())
+        self.entry.bind("<Return>", self.apply_entry)
+        self.set(value, notify=False)
+
+    def paint(self, event=None):
+        t, p = self.track, self.px
+        t.delete("all")
+        a, b, y = p(9), t.winfo_width()-p(9), t.winfo_height()//2
+        if b <= a:
+            return
+        x = a + (b-a)*(self.value-self.low)/max(1, self.high-self.low)
+        t.create_line(a, y, b, y, width=p(4), fill="#38434d", capstyle="round")
+        t.create_line(a, y, x, y, width=p(4), fill=MINT, capstyle="round")
+        if t.focus_get() is t:
+            r = p(9)
+            t.create_oval(x-r, y-r, x+r, y+r, fill="#305449", outline="")
+        r = p(6)
+        t.create_oval(x-r, y-r, x+r, y+r, fill=MINT, outline="")
+
+    def set(self, value, notify=True):
+        self.value = min(self.high, max(self.low, value))
+        self.text.set(f"{self.value / 1000:.2f}" if self.key == "dwell_ms" else str(self.value))
+        self.paint()
+        if notify:
+            self.changed()
+
+    def slide(self, event):
+        self.track.focus_set()
+        x = event.x - self.px(9)
+        fraction = x / max(1, self.track.winfo_width()-2*self.px(9))
+        self.set(self.low + round(fraction*(self.high-self.low)/self.step)*self.step)
+
+    def adjust(self, direction):
+        self.set(self.value + direction*self.step)
+        return "break"
+
+    def commit(self):
+        try:
+            number = float(self.text.get().strip())
+            if not math.isfinite(number):
+                raise ValueError
+            value = (round(number*20)*50 if self.key == "dwell_ms" else round(number))
+        except (ValueError, OverflowError):
+            value = self.value
+        self.set(value)
+
+    def apply_entry(self, event):
+        self.commit()
+        self.track.focus_set()
+        return "break"
+
+
+class SettingsDialog(tk.Toplevel):
+    def __init__(self, parent, current, bounds, px, font, preview, path):
+        super().__init__(parent, bg=BG)
+        self.withdraw()
+        self.title("便签岛 · 显示设置")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.attributes("-topmost", True)
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.bind("<Escape>", lambda e: self.cancel())
+        self.original, self.bounds, self.path = current, bounds, path
+        self.preview = preview
+        self.saved = False
+        frame = tk.Frame(self, bg=BG, padx=px(22), pady=px(18))
+        frame.pack(fill="both", expand=True)
+        tk.Label(frame, text="显示设置", font=font(18, True), fg=FG, bg=BG).pack(anchor="w")
+        tk.Label(frame, text="拖动滑块预览效果，也可以输入数值后按回车。",
+                 font=font(12), fg=SUB, bg=BG).pack(anchor="w", pady=(px(3), px(10)))
+        self.controls = {}
+        for name, title, unit in (("position", "顶部位置", "%"), ("width", "展开宽度", "px"),
+                                  ("height", "展开高度", "px"), ("dwell_ms", "悬停时间", "秒")):
+            self.controls[name] = Control(frame, name, title, unit, getattr(current, name),
+                                          bounds[name], px, font, self.changed)
+        tk.Label(frame, text="位置从左至右，50% 居中。悬停时间为开始展开前的等待时间。",
+                 font=font(11), fg=SUB, bg=BG, justify="left", wraplength=px(375)).pack(
+                     anchor="w", pady=(px(3), px(15)))
+        tk.Frame(frame, height=1, bg="#313940").pack(fill="x")
+        buttons = tk.Frame(frame, bg=BG)
+        buttons.pack(fill="x", pady=(px(15), 0))
+        for title, action, side, bg, fg in (
+                ("恢复默认", self.defaults, "left", BG, SUB),
+                ("保存", self.accept, "right", MINT, "#0d3329"),
+                ("取消", self.cancel, "right", CARD, FG)):
+            tk.Button(buttons, text=title, command=action, cursor="hand2", bd=0, relief="flat",
+                      bg=bg, fg=fg, font=font(13, title == "保存"), padx=px(14), pady=px(6),
+                      activebackground="#38434d", activeforeground=FG).pack(
+                          side=side, padx=(px(8) if side == "right" else 0, 0))
+        self.update_idletasks()
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        left = parent.winfo_rootx()
+        right = left + parent.winfo_width()
+        x = right + px(16) if right + width + px(28) <= sw else left - width - px(16)
+        y = px(60)
+        if x < 0:
+            x = (sw-width)//2
+            y = min(parent.winfo_height()+px(50), sh-height-px(70))
+        self.geometry(f"+{max(0,x)}+{max(px(32),y)}")
+
+    def show(self):
+        self.deiconify()
+        self.lift()
+        self.grab_set()
+        self.controls["position"].track.focus_force()
+        self.wait_window()
+
+    def current(self):
+        return Display(**{key: control.value for key, control in self.controls.items()})
+
+    def changed(self):
+        self.preview(self.current())
+
+    def defaults(self):
+        defaults = bounded({}, self.bounds)
+        for name, control in self.controls.items():
+            control.set(getattr(defaults, name), notify=False)
+        self.changed()
+
+    def accept(self):
+        for control in self.controls.values():
+            control.commit()
+        try:
+            self.current().save(self.path)
+        except OSError:
+            messagebox.showerror("设置未保存", "请检查数据目录是否可写，或取消本次更改。", parent=self)
+            return
+        self.saved = True
+        self.destroy()
+
+    def cancel(self):
+        self.preview(self.original)
+        self.destroy()
