@@ -17,6 +17,7 @@ import webbrowser
 import winreg
 
 import backup
+from backdrop import Backdrop
 import display_settings as display
 
 
@@ -353,7 +354,8 @@ class Island:
         self.dirty = self.error = False
         self.hover_job = self.leave_job = self.anim_job = self.save_job = self.toast_job = None
         self.progress = 0.0
-        self.foreground = self.foreground_job = self.settings_dialog = None
+        self.foreground = self.foreground_job = self.settings_dialog = self.prepare_job = None
+        self.backdrop = Backdrop()
         self.title = tk.StringVar(root)
         self.title.trace_add("write", self.changed)
         root.title("便签岛 · IslandNote")
@@ -375,6 +377,8 @@ class Island:
         self.canvas.pack(fill="both", expand=True)
         self.card = tk.Frame(root, bg=SHELL)
         self.build()
+        root.bind("<Configure>", self.sync_glass, add="+")
+        root.bind("<FocusIn>", self.sync_glass, add="+")
         self.style_body()
         self.read()
         root.bind("<Enter>", self.enter)
@@ -393,8 +397,9 @@ class Island:
 
     def stop_jobs(self, event):
         if event.widget is self.root:
+            self.backdrop.disable()
             for job in ("pointer_job", "backup_job", "hover_job", "leave_job",
-                        "anim_job", "save_job", "toast_job", "foreground_job"):
+                        "anim_job", "save_job", "toast_job", "foreground_job", "prepare_job"):
                 self.cancel(job)
 
     def save_version(self, force=False):
@@ -511,8 +516,34 @@ class Island:
         self.body.configure(font=self.font(self.display.font_size), spacing1=gap//2,
                             spacing2=gap, spacing3=gap-gap//2)
 
+    @property
+    def translucent(self):
+        return self.backdrop.visible or bool(self.display.transparency)
+
+    def prepare_glass(self):
+        # Build the hidden text peer during the dwell, not on the last frame
+        # of the first expansion. Neither native layer is visible in preview.
+        self.prepare_job = None
+        if self.phase == "preview" and self.foreground is None:
+            self.foreground = Foreground(self)
+
+    def sync_glass(self, event=None):
+        if not self.open or self.progress != 1 or (event and event.widget is not self.root):
+            return
+        was_translucent = self.translucent
+        self.backdrop.sync(self.hwnd, self.display.blur, self.px(36))
+        # The glass has a translucent tint even at the solid end of the slider.
+        # The existing foreground window keeps all text and links fully opaque.
+        opacity = (1 - self.display.transparency / 100) * (.72 if self.backdrop.visible else 1)
+        if abs(self.root.attributes("-alpha") - opacity) > .001:
+            self.root.attributes("-alpha", opacity)
+        if self.settings_dialog and self.settings_dialog.winfo_exists():
+            self.settings_dialog.blur_status(not self.display.blur or self.backdrop.visible)
+        if event and self.translucent != was_translucent:
+            self.show_foreground(self.translucent)
+
     def refresh_foreground(self, event=None):
-        if self.open and self.display.transparency and self.foreground_job is None and self.card.winfo_ismapped():
+        if self.open and self.translucent and self.foreground_job is None and self.card.winfo_ismapped():
             self.foreground_job = self.root.after_idle(self.paint_foreground)
 
     def paint_foreground(self):
@@ -554,6 +585,7 @@ class Island:
             dialog = display.SettingsDialog(self.root, self.display, self.size_limits(),
                                             self.px, self.font, self.preview_display, self.settings_path, self.area)
             self.settings_dialog = dialog
+            dialog.blur_status(not self.display.blur or self.backdrop.visible)
             dialog.show()
             if dialog.saved:
                 self.toast("显示设置已保存")
@@ -567,7 +599,11 @@ class Island:
     def place_card(self):
         self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
                         height=self.height-self.px(18))
-        self.show_foreground(bool(self.display.transparency))
+        # Finish mapping the text and resolving the final animation frame
+        # before synchronizing the native backdrop and its sharp text peer.
+        self.root.update_idletasks()
+        self.sync_glass()
+        self.show_foreground(self.translucent)
 
     def caption(self, limit):
         text = self.note["title"].strip() or "随手记"
@@ -575,7 +611,9 @@ class Island:
 
     def draw(self, progress):
         self.progress = progress
-        self.root.attributes("-alpha", 1 - progress * self.display.transparency / 100)
+        self.reflection_x = None
+        if progress < 1 or not self.open:
+            self.root.attributes("-alpha", 1 - progress * self.display.transparency / 100)
         w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
         left, top = self.display.origin(self.area, (w, h))
         self.root.geometry(f"{w}x{h}+{left}+{top}")
@@ -594,6 +632,27 @@ class Island:
             x, y = w-p(20), middle
             c.create_line(x-p(dx*2+dy*4), y-p(dy*2-dx*4), x+p(2*dx), y+p(2*dy),
                           x-p(dx*2-dy*4), y-p(dy*2+dx*4), fill=SUB, width=p(1.5))
+
+    def reflect(self):
+        # Shift two fine highlights in opposite directions along the glass rim.
+        # Repaint only the highlights, only while the pointer is moving.
+        if not self.backdrop.visible or self.drag or self.busy:
+            return
+        x = self.root.winfo_pointerxy()[0] - self.root.winfo_rootx()
+        if self.reflection_x is not None and abs(x-self.reflection_x) < self.px(3):
+            return
+        self.reflection_x = x
+        c, w = self.canvas, self.width
+        c.delete("reflection")
+        span = min(w//5, self.px(90))
+        margin = span + self.px(20)
+        center = max(margin, min(w-margin, x))
+        for x, y, colors in (
+                (center, self.px(2), ("#546d88", "#7394ae", "#9cc9da", "#c8f5ff", "#efffff")),
+                (w-center, self.height-self.px(3), ("#435977", "#577893", "#729eb1", "#9bc9cb"))):
+            for i, color in enumerate(colors):
+                r = round(span * (1-i/len(colors))**2)
+                c.create_line(x-r, y, x+r, y, width=self.px(1), fill=color, tags="reflection")
 
     def animate(self, opening):
         self.cancel("anim_job")
@@ -657,14 +716,19 @@ class Island:
                 self.draw(0)
                 self.show_passive()
                 self.hover_job = self.root.after(self.display.dwell_ms, self.expand)
+                if self.foreground is None and (self.display.transparency or self.display.blur):
+                    self.prepare_job = self.root.after_idle(self.prepare_glass)
         elif self.phase in ("preview", "open"):
             if self.inside():
+                self.reflect()
                 self.enter()
             else:
                 self.leave()
         self.pointer_job = self.root.after(POLL_MS, self.watch_pointer)
 
     def hide(self):
+        self.backdrop.hide()
+        self.cancel("prepare_job")
         self.cancel("hover_job")
         self.cancel("leave_job")
         self.phase = "hidden"
@@ -721,6 +785,7 @@ class Island:
             self.remember()
         self.finish()
         self.phase = "closing"
+        self.backdrop.hide()
         self.show_foreground(False)
         self.preview_style(True)
         self.animate(False)
@@ -946,7 +1011,7 @@ class Island:
         if b - a < .999:
             h = self.bar.winfo_height()
             self.bar.create_rectangle(2, a*h, self.px(6), max(b*h, a*h+6), outline="", fill="#555d69")
-        if self.display.transparency and self.foreground is not None and self.open:
+        if self.translucent and self.foreground is not None and self.open:
             self.foreground.sync_view()
 
     def restore(self):

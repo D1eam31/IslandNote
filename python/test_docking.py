@@ -88,6 +88,8 @@ class DockingTests(unittest.TestCase):
         done = tk.BooleanVar(self.root)
         self.root.after(ms, lambda: done.set(True))
         self.root.wait_variable(done)
+        # Windows can dispatch the timer before queued Tk layout and layer updates.
+        self.root.update_idletasks()
         if self.errors:
             raise self.errors[0]
 
@@ -118,6 +120,7 @@ class DockingTests(unittest.TestCase):
 
     def check_side(self):
         island = self.island
+        self.assertFalse(island.backdrop.visible)
         self.assertTrue(self.root.winfo_ismapped())
         size = island.px(4), island.px(64)
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), size)
@@ -135,12 +138,21 @@ class DockingTests(unittest.TestCase):
         self.cursor = x, y
         self.pump(85)
         self.assertEqual(island.phase, "preview")
+        self.assertFalse(island.backdrop.visible)
         self.cursor = (0, 0)
         self.pump(120)
         self.assertEqual(island.phase, "hidden")
         self.cursor = x, y
-        self.pump(410)
+        # The dwell timer is checked above. Wait for the native windows to map
+        # instead of assuming they are ready in a single fixed time slice.
+        for _ in range(40):
+            self.pump(20)
+            if island.card.winfo_ismapped():
+                break
         self.assertTrue(island.open and island.card.winfo_ismapped())
+        if island.backdrop.visible:
+            self.assertEqual(island.backdrop.size[:2], (island.width, island.height))
+            self.assertTrue(island.foreground.winfo_ismapped())
         if island.display.transparency:
             self.assertTrue(island.foreground.winfo_ismapped())
         flags = app["user32"].GetWindowLongW(island.hwnd, app["GWL_EXSTYLE"])

@@ -21,6 +21,7 @@ namespace IslandNote
         [DataMember(Name = "font_size")] public int FontSize = 15;
         [DataMember(Name = "line_gap")] public int LineGap = 6;
         [DataMember(Name = "transparency")] public int Transparency;
+        [DataMember(Name = "blur")] public int Blur = 55;
         [DataMember(Name = "leave_ms")] public int LeaveMs = 300;
 
         // DataContractJsonSerializer skips field initializers. Older files have only
@@ -32,6 +33,7 @@ namespace IslandNote
             Edge = defaults.Edge;
             FontSize = defaults.FontSize;
             LineGap = defaults.LineGap;
+            Blur = defaults.Blur;
             LeaveMs = defaults.LeaveMs;
         }
 
@@ -50,6 +52,7 @@ namespace IslandNote
                 FontSize = Math.Min(32, Math.Max(11, FontSize)),
                 LineGap = Math.Min(24, Math.Max(0, LineGap)),
                 Transparency = Math.Min(85, Math.Max(0, Transparency)),
+                Blur = Math.Min(100, Math.Max(0, Blur)),
                 LeaveMs = Math.Min(5000, Math.Max(0, LeaveMs))
             };
         }
@@ -85,13 +88,13 @@ namespace IslandNote
 
         internal sealed class DisplayDialog : Window
         {
-            const double LayoutHeight = 528, ReadingHeight = 362;
+            const double LayoutHeight = 528, ReadingHeight = 430;
             readonly StackPanel layout = new StackPanel(), reading = new StackPanel();
             readonly Brush mint = new SolidColorBrush(Color.FromRgb(136, 230, 197));
             readonly Brush muted = new SolidColorBrush(Color.FromRgb(172, 181, 192));
             readonly Brush accent = new SolidColorBrush(Color.FromRgb(32, 59, 52));
             readonly Style buttonStyle;
-            internal readonly Slider position, width, height, hoverMs, leaveMs, fontSize, lineGap, transparency;
+            internal readonly Slider position, width, height, hoverMs, leaveMs, fontSize, lineGap, transparency, blur;
             internal readonly Button layoutTab, readingTab, reset, cancel, save;
             internal readonly UniformGrid edges = new UniformGrid { Columns = 4 };
             string edge;
@@ -172,6 +175,9 @@ namespace IslandNote
                 lineGap = AddSlider(reading, "行间距", 0, 24, 1, initial.LineGap, Pixels);
                 transparency = AddSlider(reading, "背景透明度", 0, 85, 1, initial.Transparency,
                     delegate(double v) { return v.ToString("0") + "%"; });
+                blur = AddSlider(reading, "背景模糊", 0, 100, 1, initial.Blur,
+                    delegate(double v) { return v == 0 ? "关闭" : v.ToString("0") + "%"; });
+                blur.ToolTip = "调节系统模糊层的混合强度。系统不支持时保留原有透明背景。";
 
                 var actions = new DockPanel { Margin = new Thickness(0, 21, 0, 0), LastChildFill = false };
                 reset = ActionButton("恢复默认", Dock.Left, actions);
@@ -193,6 +199,7 @@ namespace IslandNote
                     fontSize.Value = defaults.FontSize;
                     lineGap.Value = defaults.LineGap;
                     transparency.Value = defaults.Transparency;
+                    blur.Value = defaults.Blur;
                 };
                 cancel.Click += delegate { DialogResult = false; };
                 save.Click += delegate {
@@ -210,7 +217,8 @@ namespace IslandNote
             {
                 return new DisplaySettings { Monitor = monitor, Edge = edge, Position = position.Value, Width = (int)width.Value,
                     Height = (int)height.Value, HoverMs = (int)hoverMs.Value, LeaveMs = (int)leaveMs.Value,
-                    FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value };
+                    FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value,
+                    Blur = (int)blur.Value };
             }
 
             void AddEdge(string value, string label)

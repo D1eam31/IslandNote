@@ -28,7 +28,11 @@ namespace IslandNote
                 var settings = store.LoadSettings(.5);
                 Check(settings.Position == 28.5 && settings.Width == 520 && settings.Height == 380 &&
                     settings.HoverMs == 650 && settings.FontSize == 15 && settings.LineGap == 6 &&
-                    settings.Transparency == 0 && settings.LeaveMs == 300 && settings.Edge == "top", "pre-upgrade display settings");
+                    settings.Transparency == 0 && settings.Blur == 55 && settings.LeaveMs == 300 && settings.Edge == "top", "pre-upgrade display settings");
+                Check(new DisplaySettings { Blur = -1 }.Normalized().Blur == 0 &&
+                    new DisplaySettings { Blur = 101 }.Normalized().Blur == 100, "blur limits");
+                store.SaveSettings(new DisplaySettings { Blur = 0 });
+                Check(store.LoadSettings(.5).Blur == 0, "explicit blur off");
                 Check(new DisplaySettings { Edge = "unknown" }.Normalized().Edge == "top", "invalid edge");
                 store.SaveSettings(new DisplaySettings { Edge = "right", FontSize = 100, LineGap = 0, Transparency = 90, LeaveMs = 0 });
                 settings = store.LoadSettings(.5);

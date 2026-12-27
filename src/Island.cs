@@ -83,6 +83,7 @@ namespace IslandNote
             Closed += delegate {
                 saveTimer.Stop(); toastTimer.Stop(); StopMotion(); DisposeTray();
             };
+            SetupBackdrop();
             SetupMotion();
             Display();
         }
@@ -120,11 +121,6 @@ namespace IslandNote
 
         void ApplyAppearance()
         {
-            // Tint the shell only. Text, links and controls remain fully opaque.
-            var shell = Get<Border>("Shell");
-            var brush = shell.Background.Clone();
-            brush.Opacity = 1 - preferences.Transparency / 100.0;
-            shell.Background = brush;
             editor.FontSize = reader.FontSize = preferences.FontSize;
             TextBlock.SetLineHeight(editor, preferences.LineHeight);
             reader.Document.FontSize = preferences.FontSize;

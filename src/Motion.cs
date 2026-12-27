@@ -116,6 +116,7 @@ namespace IslandNote
             // The XAML starts at top center. Keep the docked edge fixed as the panel grows.
             anchor.X = (Width - hit.ActualWidth) * (AnchorX - .5);
             anchor.Y = (Height - hit.ActualHeight) * AnchorY;
+            SyncBackdrop();
         }
 
         void RestAtEdge()
@@ -358,6 +359,7 @@ namespace IslandNote
             hit.Visibility = Visibility.Visible;
             if (!IsVisible) Show();
             ResizeIsland(true, true);
+            SyncBackdrop();
             RestoreOffset();
             ScheduleClose();
         }

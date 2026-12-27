@@ -23,6 +23,7 @@ class Display:
     leave_ms: int = 300
     edge: str = "top"
     monitor: str = ""
+    blur: int = 55
 
     @property
     def vertical(self):
@@ -59,7 +60,7 @@ def limits(width, height):
     return {"position": (0, 100), "width": (min(360, w), w),
             "height": (min(250, h), h), "dwell_ms": (100, 2000),
             "font_size": (11, 32), "line_gap": (0, 24),
-            "transparency": (0, 85), "leave_ms": (0, 5000)}
+            "transparency": (0, 85), "leave_ms": (0, 5000), "blur": (0, 100)}
 
 
 def bounded(values, bounds):
@@ -203,8 +204,8 @@ class SettingsDialog(tk.Toplevel):
                             ("leave_ms", "移开收起时间", "秒")),
              "沿边位置从左到右或从上到下，50% 居中。也可以直接拖动便签标题停靠。"),
             ("阅读外观", (("font_size", "正文字号", "px"), ("line_gap", "行间距", "px"),
-                          ("transparency", "背景透明度", "%")),
-             "行间距是每行之间增加的空白。透明度越高，背景越淡。"))
+                          ("transparency", "背景透明度", "%"), ("blur", "背景模糊", "%")),
+             "模糊越强，背后的轮廓越柔和。开启后玻璃会透光，两项都设为 0 可完全不透明。"))
         for i, (label, fields, hint) in enumerate(groups):
             tab = tk.Button(tabs, text=label, command=lambda i=i: self.select(i),
                             cursor="hand2", font=font(13, True), relief="flat", bd=0, pady=px(5),
@@ -231,8 +232,11 @@ class SettingsDialog(tk.Toplevel):
             for name, title, unit in fields:
                 self.controls[name] = Control(page, name, title, unit, getattr(current, name),
                                               bounds[name], px, font, self.changed)
-            tk.Label(page, text=hint, font=font(11), fg=SUB, bg=BG, justify="left",
-                     wraplength=px(375)).pack(anchor="w", pady=(px(3), px(15)))
+            tip = tk.Label(page, text=hint, font=font(11), fg=SUB, bg=BG, justify="left",
+                           wraplength=px(375))
+            tip.pack(anchor="w", pady=(px(3), px(15)))
+            if i == 1:
+                self.reading_tip, self.reading_hint = tip, hint
         # Changing pages should not move the action buttons.
         self.update_idletasks()
         content.grid_rowconfigure(0, minsize=content.winfo_reqheight())
@@ -286,6 +290,10 @@ class SettingsDialog(tk.Toplevel):
 
     def changed(self):
         self.preview(self.current())
+
+    def blur_status(self, available):
+        self.reading_tip.configure(text=self.reading_hint if available else
+                                   "当前系统未提供模糊效果。已保留设置，暂时只显示透明底色。")
 
     def defaults(self):
         defaults = bounded({}, self.bounds)

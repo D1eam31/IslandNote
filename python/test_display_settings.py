@@ -35,12 +35,15 @@ class PreferencesTests(unittest.TestCase):
                 font_size=32, line_gap=0, transparency=85, leave_ms=0))
             path.write_text('{"font_size":false,"line_gap":null,"transparency":[],"leave_ms":"1"}')
             self.assertEqual(display.load(path, bounds), display.Display())
-            prefs = display.Display(23, 500, 300, 700, 18, 0, 55, 0)
+            for raw, expected in ((-1, 0), (True, 55), (None, 55), (187, 100), (71, 71)):
+                path.write_text(json.dumps({"blur": raw}))
+                self.assertEqual(display.load(path, bounds).blur, expected)
+            prefs = display.Display(23, 500, 300, 700, 18, 0, 55, 0, blur=0)
             prefs.save(path)
             self.assertEqual(display.load(path, bounds), prefs)
             self.assertEqual(set(json.loads(path.read_text())), {
                 "position", "width", "height", "dwell_ms", "font_size", "line_gap",
-                "transparency", "leave_ms", "edge", "monitor"})
+                "transparency", "leave_ms", "edge", "monitor", "blur"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):
@@ -81,7 +84,7 @@ class PreferencesTests(unittest.TestCase):
             ink, body = island.foreground, island.body
             self.assertTrue(island.open and ink.winfo_ismapped())
             self.assertTrue(ink.thumb.winfo_ismapped())
-            self.assertAlmostEqual(root.attributes("-alpha"), .30, delta=.01)
+            self.assertAlmostEqual(root.attributes("-alpha"), .30 * (.72 if island.backdrop.visible else 1), delta=.01)
             self.assertEqual(ink.attributes("-alpha"), 1)
             flags = app["user32"].GetWindowLongW(ink.hwnd, app["GWL_EXSTYLE"])
             self.assertEqual(flags & app["PREVIEW_FLAGS"], app["PREVIEW_FLAGS"])
@@ -176,6 +179,8 @@ class PreferencesTests(unittest.TestCase):
             pump(650)
             self.assertTrue(island.open)
             defaults = island.display
+            native = island.backdrop.visible
+            self.assertEqual(defaults.blur, 55)
             def cancel(dialog):
                 dialog.edge_buttons["left"].invoke()
                 self.assertEqual(island.display.edge, "left")
@@ -185,6 +190,8 @@ class PreferencesTests(unittest.TestCase):
                 dialog.controls["font_size"].set(32)
                 dialog.controls["line_gap"].set(21)
                 dialog.controls["transparency"].set(85)
+                dialog.controls["blur"].set(0)
+                self.assertFalse(island.backdrop.visible)
                 dialog.update_idletasks()
                 self.assertTrue(dialog.controls["font_size"].track.winfo_ismapped())
                 self.assertAlmostEqual(root.attributes("-alpha"), .15, delta=.01)
@@ -196,8 +203,9 @@ class PreferencesTests(unittest.TestCase):
 
             use_dialog(cancel)
             self.assertEqual(island.display, defaults)
-            self.assertEqual(root.attributes("-alpha"), 1)
-            self.assertFalse(island.foreground.winfo_ismapped())
+            self.assertEqual(island.backdrop.visible, native)
+            self.assertAlmostEqual(root.attributes("-alpha"), .72 if native else 1, delta=.01)
+            self.assertEqual(bool(island.foreground.winfo_ismapped()), native)
             self.assertFalse(island.settings_path.exists())
 
             def save(dialog):
@@ -211,10 +219,11 @@ class PreferencesTests(unittest.TestCase):
                 dialog.controls["font_size"].text.set("19")
                 dialog.controls["line_gap"].text.set("9")
                 dialog.controls["transparency"].text.set("55")
+                dialog.controls["blur"].text.set("81")
                 dialog.accept()
 
             use_dialog(save)
-            expected = display.Display(100, 445, 310, 850, 19, 9, 55, 650)
+            expected = display.Display(100, 445, 310, 850, 19, 9, 55, 650, blur=81)
             self.assertEqual(island.display, expected)
             self.assertEqual(display.load(island.settings_path, island.size_limits()), expected)
             self.assertEqual(root.winfo_width(), island.px(445))
@@ -227,6 +236,7 @@ class PreferencesTests(unittest.TestCase):
             start = time.monotonic()
             pump(600)
             self.assertEqual(island.phase, "preview")
+            self.assertFalse(island.backdrop.visible)
             while not island.card.winfo_ismapped() and time.monotonic() - start < 1.5:
                 pump(15)
             self.assertTrue(island.open)
@@ -234,7 +244,10 @@ class PreferencesTests(unittest.TestCase):
             pump(100)
             self.assertTrue(island.foreground.winfo_ismapped())
             self.assertEqual(island.foreground.winfo_geometry(), root.winfo_geometry())
-            self.assertAlmostEqual(root.attributes("-alpha"), .45, delta=.01)
+            self.assertAlmostEqual(root.attributes("-alpha"), .45 * (.72 if native else 1), delta=.01)
+            if native:
+                self.assertEqual(island.backdrop.strength, 81)
+                self.assertEqual(island.backdrop.size[:2], (root.winfo_width(), root.winfo_height()))
             self.assertEqual(int(island.body.cget("spacing1")) + int(island.body.cget("spacing3")),
                              island.px(9))
             self.assertEqual(root.tk.call("font", "actual", island.body.cget("font"), "-size"),
@@ -253,6 +266,7 @@ class PreferencesTests(unittest.TestCase):
             pump(810)
             self.assertFalse(island.open)
             self.assertFalse(island.foreground.winfo_ismapped())
+            self.assertFalse(island.backdrop.visible)
             cursor[1] = 1
             pump(1100)
             self.assertTrue(island.open)

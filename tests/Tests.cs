@@ -101,6 +101,11 @@ namespace IslandNote
                 Expect(dialog.leaveMs.IsVisible && !dialog.fontSize.IsVisible, "layout tab");
                 dialog.readingTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Expect(!dialog.leaveMs.IsVisible && dialog.fontSize.IsVisible, "reading tab");
+                Expect(dialog.blur.IsVisible && dialog.blur.Value == 55, "blur default");
+                dialog.blur.Value = 100;
+                Expect(preferences.Blur == 100 && shell.Opacity == 1, "live blur preview");
+                dialog.blur.Value = 0;
+                Expect(preferences.Blur == 0 && !backdrop.Visible, "blur disabled");
                 dialog.fontSize.Value = 32;
                 dialog.lineGap.Value = 24;
                 dialog.transparency.Value = 85;
@@ -114,7 +119,7 @@ namespace IslandNote
             Expect(preferences.Edge == "top" && preferences.Position == 50 && Width == 466 && Height == 365 &&
                 hover.Interval.TotalMilliseconds == 400 && leave.Interval.TotalMilliseconds == 300 &&
                 document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1 &&
-                !File.Exists(config), "cancel rollback");
+                preferences.Blur == 55 && !File.Exists(config), "cancel rollback");
             InteractWithSettings(delegate(DisplayDialog dialog) {
                 dialog.width.Value = 360;
                 dialog.height.Value = 250;
@@ -124,12 +129,15 @@ namespace IslandNote
                 dialog.fontSize.Value = 11;
                 dialog.lineGap.Value = 0;
                 dialog.transparency.Value = 20;
+                dialog.blur.Value = 3;
                 dialog.reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Expect(preferences.Blur == 55 && dialog.blur.Value == 55, "blur reset");
                 Expect(preferences.Edge == "top" && Width == 466 && Height == 365 && leave.Interval.TotalMilliseconds == 300 &&
                     document.FontSize == 15 && document.LineHeight == 25 && shell.Background.Opacity == 1, "restore defaults");
                 dialog.fontSize.Value = 20;
                 dialog.lineGap.Value = 10;
                 dialog.transparency.Value = 45;
+                dialog.blur.Value = 72;
                 dialog.layoutTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 dialog.position.Value = 100;
                 dialog.width.Value = 600;
@@ -141,7 +149,7 @@ namespace IslandNote
             var saved = new Storage(folder).LoadSettings(.1);
             Expect(saved.Position == 100 && saved.Width == 600 && saved.Height == 400 &&
                 saved.HoverMs == 150 && Left + Width == area.Right && saved.FontSize == 20 && saved.LineGap == 10 &&
-                saved.Transparency == 45 && saved.LeaveMs == 600, "settings saved");
+                saved.Transparency == 45 && saved.Blur == 72 && saved.LeaveMs == 600, "settings saved");
             Expect(OverCapsule(new Point(Width - 1, 1), true) &&
                    !OverCapsule(new Point(Width / 2, 1), true), "right edge trigger");
             Expect(original.SequenceEqual(File.ReadAllBytes(notes)), "settings do not rewrite notes");
