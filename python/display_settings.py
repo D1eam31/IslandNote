@@ -22,6 +22,7 @@ class Display:
     transparency: int = 0
     leave_ms: int = 300
     edge: str = "top"
+    monitor: str = ""
 
     @property
     def vertical(self):
@@ -65,6 +66,9 @@ def bounded(values, bounds):
     result = {}
     for name, default in asdict(Display()).items():
         value = values.get(name)
+        if name == "monitor":
+            result[name] = value if isinstance(value, str) and len(value) <= 32 else default
+            continue
         if name == "edge":
             result[name] = value if isinstance(value, str) and value in EDGES else default
             continue
@@ -83,7 +87,7 @@ def load(path, bounds):
     return bounded(obj if isinstance(obj, dict) else {}, bounds)
 
 
-BG, CARD, FG, SUB, MINT = "#14171c", "#1e242b", "#f2f5f8", "#adb8c5", "#87e6c5"
+BG, CARD, FG, SUB, MINT = "#182232", "#29384e", "#f6faff", "#b7c7dc", "#95f5da"
 
 
 class Control:
@@ -171,7 +175,7 @@ class Control:
 
 
 class SettingsDialog(tk.Toplevel):
-    def __init__(self, parent, current, bounds, px, font, preview, path):
+    def __init__(self, parent, current, bounds, px, font, preview, path, area):
         super().__init__(parent, bg=BG)
         self.withdraw()
         self.title("便签岛 · 显示设置")
@@ -246,15 +250,18 @@ class SettingsDialog(tk.Toplevel):
                           side=side, padx=(px(8) if side == "right" else 0, 0))
         self.update_idletasks()
         width, height = self.winfo_reqwidth(), self.winfo_reqheight()
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        x0, y0, x1, y1 = area
         left = parent.winfo_rootx()
         right = left + parent.winfo_width()
-        x = right + px(16) if right + width + px(28) <= sw else left - width - px(16)
-        y = px(60)
-        if x < 0:
-            x = (sw-width)//2
-            y = min(parent.winfo_height()+px(50), sh-height-px(70))
-        self.geometry(f"+{max(0,x)}+{max(px(32),y)}")
+        x = right + px(16) if right + width + px(28) <= x1 else left - width - px(16)
+        y = parent.winfo_rooty() + px(48)
+        if x < x0:
+            x = (x0+x1-width)//2
+            y = (parent.winfo_rooty()-height-px(16) if current.edge == "bottom"
+                 else parent.winfo_rooty()+parent.winfo_height()+px(48))
+        x = max(x0+px(6), min(x, x1-width-px(12)))
+        y = max(y0+px(36), min(y, y1-height-px(14)))
+        self.geometry(f"+{x}+{y}")
 
     def select(self, index):
         for i, tab in enumerate(self.tabs):
@@ -274,7 +281,8 @@ class SettingsDialog(tk.Toplevel):
         self.wait_window()
 
     def current(self):
-        return Display(edge=self.edge.get(), **{key: control.value for key, control in self.controls.items()})
+        return Display(edge=self.edge.get(), monitor=self.original.monitor,
+                       **{key: control.value for key, control in self.controls.items()})
 
     def changed(self):
         self.preview(self.current())

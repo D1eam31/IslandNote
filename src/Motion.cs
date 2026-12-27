@@ -14,7 +14,47 @@ namespace IslandNote
         const double SmallWidth = 166, SmallHeight = 38, EdgeHeight = 3;
         const double HintWidth = 4, HintHeight = 64, SideTrigger = 6;
         readonly DispatcherTimer pointer = Timer(32), hover = Timer(400), leave = Timer(300);
-        Func<Rect> workArea = delegate { return SystemParameters.WorkArea; };
+        sealed class DisplayTarget
+        {
+            internal readonly string Name;
+            internal readonly Rect Bounds, Area;
+            internal readonly bool Primary;
+
+            internal DisplayTarget(string name, Rect bounds, Rect area, bool primary)
+            {
+                Name = name; Bounds = bounds; Area = area; Primary = primary;
+            }
+        }
+
+        // The manifest selects system DPI awareness. Convert the entire virtual
+        // desktop, including negative origins, to the same units as WPF Left/Top.
+        static DisplayTarget[] ReadDisplays()
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            using (var graphics = System.Drawing.Graphics.FromHwnd(IntPtr.Zero))
+            {
+                double sx = 96.0 / graphics.DpiX, sy = 96.0 / graphics.DpiY;
+                Func<System.Drawing.Rectangle, Rect> convert = r =>
+                    new Rect(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy);
+                return Array.ConvertAll(screens, screen => new DisplayTarget(screen.DeviceName,
+                    convert(screen.Bounds), convert(screen.WorkingArea), screen.Primary));
+            }
+        }
+
+        DisplayTarget[] displays = ReadDisplays();
+
+        DisplayTarget CurrentDisplay()
+        {
+            return Array.Find(displays, d => String.Equals(d.Name, preferences.Monitor, StringComparison.OrdinalIgnoreCase))
+                ?? Array.Find(displays, d => d.Primary) ?? displays[0];
+        }
+
+        DisplayTarget DisplayAt(Point p)
+        {
+            // Use full bounds for monitor selection even over a taskbar.
+            return Array.Find(displays, d => p.X >= d.Bounds.Left && p.X < d.Bounds.Right &&
+                p.Y >= d.Bounds.Top && p.Y < d.Bounds.Bottom) ?? CurrentDisplay();
+        }
         readonly TranslateTransform anchor = new TranslateTransform();
         DisplaySettings preferences;
         bool expanded, pinned, dragging, menuOpen, waitForExit;
@@ -124,6 +164,7 @@ namespace IslandNote
             hit.Visibility = Visibility.Collapsed;
             Loaded += StartHidden;
             SystemParameters.StaticPropertyChanged += SystemChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pointer.Tick += delegate { FollowPointer(); };
             hover.Tick += delegate {
                 hover.Stop();
@@ -174,10 +215,13 @@ namespace IslandNote
             if (!dragMoved && Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                 Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
             dragMoved = true;
-            Rect area = workArea();
-            string edge = NearestEdge(area, new Point(Left + point.X, Top + point.Y));
-            Left = Math.Max(area.Left, Math.Min(area.Right - Width, Left + delta.X));
-            Top = Math.Max(area.Top, Math.Min(area.Bottom - Height, Top + delta.Y));
+            var cursor = new Point(Left + point.X, Top + point.Y);
+            var target = DisplayAt(cursor);
+            Rect area = target.Area;
+            string edge = NearestEdge(area, cursor);
+            FitPanel(area);
+            Left = Math.Max(area.Left, Math.Min(area.Right - Width, cursor.X - grabOffset.X));
+            Top = Math.Max(area.Top, Math.Min(area.Bottom - Height, cursor.Y - grabOffset.Y));
             if (!release)
             {
                 toastTimer.Stop();
@@ -185,6 +229,7 @@ namespace IslandNote
                     edge == "bottom" ? "底部" : "顶部");
                 return;
             }
+            preferences.Monitor = target.Name;
             preferences.Edge = edge;
             double travel = preferences.OnSide ? area.Height - Height : area.Width - Width;
             double distance = preferences.OnSide ? Top - area.Top : Left - area.Left;
@@ -195,7 +240,16 @@ namespace IslandNote
         void SystemChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             if (e.PropertyName == "WorkArea" || e.PropertyName == "PrimaryScreenWidth" || e.PropertyName == "PrimaryScreenHeight")
-                Dispatcher.BeginInvoke(new Action(PositionWindow));
+                DisplaysChanged(sender, e);
+        }
+
+        void DisplaysChanged(object sender, EventArgs e)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate {
+                if (!pointer.IsEnabled) return;
+                displays = ReadDisplays();
+                if (!dragging) PositionWindow();
+            }));
         }
 
         void PersistPosition()
@@ -206,14 +260,25 @@ namespace IslandNote
 
         void CenterIsland() { preferences.Edge = "top"; preferences.Position = 50; PositionWindow(); PersistPosition(); }
 
+        void FitPanel(Rect area)
+        {
+            double w = Math.Min(preferences.Width, area.Width);
+            double h = Math.Min(preferences.Height, area.Height);
+            if (Width == w && Height == h) return;
+            Width = w;
+            Height = h;
+            panel.Width = Math.Max(0, Width - 2);
+            panel.Height = Math.Max(0, Height - 7);
+            if (dragging) ResizeIsland(true, false);
+        }
+
         void PositionWindow()
         {
-            Rect area = workArea();
+            Rect area = CurrentDisplay().Area;
             hover.Interval = TimeSpan.FromMilliseconds(preferences.HoverMs);
             leave.Interval = TimeSpan.FromMilliseconds(preferences.LeaveMs);
             ApplyAppearance();
-            Width = Math.Min(preferences.Width, area.Width);
-            Height = Math.Min(preferences.Height, area.Height);
+            FitPanel(area);
             Left = area.Left + (area.Width - Width) * AnchorX;
             Top = area.Top + (area.Height - Height) * AnchorY;
             sideHint.HorizontalAlignment = preferences.Edge == "right" ? HorizontalAlignment.Right : HorizontalAlignment.Left;
@@ -224,8 +289,6 @@ namespace IslandNote
                 preferences.Edge == "left" ? -90 : preferences.Edge == "right" ? 90 : preferences.Edge == "bottom" ? 180 : 0);
             Get<FrameworkElement>("Shell").Margin = preferences.Edge == "bottom"
                 ? new Thickness(0, 0, 0, 5) : new Thickness(0, 5, 0, 0);
-            panel.Width = Width - 2;
-            panel.Height = Height - 7;
             AlignCapsule();
             ResizeIsland(expanded, false);
             if (!expanded && pointer.IsEnabled) RestAtEdge();
@@ -234,6 +297,7 @@ namespace IslandNote
         void StopMotion()
         {
             SystemParameters.StaticPropertyChanged -= SystemChanged;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
             pointer.Stop(); hover.Stop(); leave.Stop();
         }
 

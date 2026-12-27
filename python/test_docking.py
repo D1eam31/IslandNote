@@ -73,8 +73,9 @@ class DockingTests(unittest.TestCase):
         self.root.winfo_rootx = lambda: self.origin[0]
         self.root.winfo_rooty = lambda: self.origin[1]
         self.root.winfo_pointerxy = lambda: self.cursor
-        area = patch.object(Island, "work_area", return_value=self.area)
-        self.work_area = area.start()
+        self.screens = {"main": (self.area, self.area)}
+        area = patch.dict(Island.work_area.__globals__, monitors=lambda root: dict(self.screens))
+        area.start()
         self.addCleanup(area.stop)
 
     def start(self, edge, transparency=0):
@@ -178,11 +179,57 @@ class DockingTests(unittest.TestCase):
         self.assertTrue(self.island.editing and self.island.entry.winfo_ismapped())
         self.assertEqual(self.island.display.edge, "right")
 
+    def test_drag_to_portrait_monitor_unplug_and_return(self):
+        main = self.area
+        portrait = (-1400, -220, -520, 1230)
+        self.screens["portrait"] = ((-1400, -220, -520, 1280), portrait)
+        self.start("top", transparency=38)
+        self.cursor = (main[0]+main[2])//2, main[1]
+        self.pump(440)
+        island = self.island
+        self.area = portrait
+        self.drag(island.handle, (-1398, 510), "left")
+        self.assertEqual(island.display.monitor, "portrait")
+        saved = island.settings_path.read_bytes()
+        origin = self.origin
+        other = self.screens.pop("portrait")
+        island.next_area_check = 0
+        self.pump(110)
+        self.assertEqual(island.area, main)
+        self.assertEqual(island.settings_path.read_bytes(), saved)
+        self.screens["portrait"] = other
+        island.next_area_check = 0
+        self.pump(110)
+        self.assertEqual(self.origin, origin)
+        self.check_side()
+        self.assertEqual(island.foreground.winfo_geometry(), self.root.winfo_geometry())
+        island.next_screen()
+        self.assertEqual(island.area, main)
+        self.assertEqual(island.display.edge, "left")
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_start_with_negative_origin_and_taskbar(self):
+        work = (-1024, -300, -64, 900)
+        self.screens["secondary"] = ((-1024, -300, -64, 960), work)
+        self.assertEqual(app["monitor_at"](self.screens, -120, 945), "secondary")
+        settings = display.Display(monitor="secondary", edge="bottom", position=65, dwell_ms=100)
+        settings.save(self.path.with_name("settings.json"))
+        island = Island(self.root, self.path)
+        self.assertEqual(island.area, work)
+        x, y = settings.origin(work, island.small)
+        self.cursor = x+5, work[3]-1
+        self.pump(370)
+        self.assertTrue(island.open)
+        self.assertEqual(self.origin, settings.origin(work, (island.width, island.height)))
+        self.assertEqual(self.origin[1]+island.height, work[3])
+        self.assertEqual(island.display, settings)
+
     def test_work_area_change_cancel_and_failed_save(self):
         self.start("left")
         island = self.island
         left, top, right, bottom = self.area
-        self.area = self.work_area.return_value = left, top, right, bottom-100
+        self.area = left, top, right, bottom-100
+        self.screens["main"] = self.area, self.area
         island.next_area_check = 0
         self.pump(100)
         self.check_side()

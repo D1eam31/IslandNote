@@ -4,6 +4,7 @@ from dataclasses import replace
 import ctypes
 from ctypes import wintypes
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,8 @@ import backup
 import display_settings as display
 
 
-BG, FG, SUB = "#121418", "#f2f5f8", "#acb5c0"
-ACCENT, TINT, HOVER, EDGE = "#87e6c5", "#203b34", "#313941", "#30353d"
+BG, FG, SUB = "#182232", "#f6faff", "#b7c7dc"
+ACCENT, TINT, SHELL = "#95f5da", "#23464b", "#26354a"
 KEY = "#010203"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "IslandNote-Python"
@@ -50,11 +51,48 @@ user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetForegroundWindow.restype = wintypes.HWND
 
 
-def primary_area(root):
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("bounds", wintypes.RECT), ("work", wintypes.RECT),
+                ("flags", wintypes.DWORD), ("device", wintypes.WCHAR * 32)]
+
+
+MonitorCallback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
+                                     ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                       MonitorCallback, wintypes.LPARAM]
+
+
+def monitors(root):
+    """Return desktop and usable rectangles, primary first, in Tk's coordinate space."""
+    found = []
+
+    @MonitorCallback
+    def collect(handle, dc, rect, data):
+        info = MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        if user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+            bounds, work = [(r.left, r.top, r.right, r.bottom) for r in (info.bounds, info.work)]
+            if work[2] > work[0] and work[3] > work[1]:
+                found.append((not (info.flags & 1), info.device, bounds, work))
+        return True
+
+    if user32.EnumDisplayMonitors(None, None, collect, 0) and found:
+        return {name: (bounds, work) for _, name, bounds, work in sorted(found)}
+    screen = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     area = wintypes.RECT()
     if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
-        return area.left, area.top, area.right, area.bottom
-    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+        return {"": (screen, (area.left, area.top, area.right, area.bottom))}
+    return {"": (screen, screen)}
+
+
+def monitor_at(screens, x, y):
+    # Use the full display for hit testing, including the taskbar. Gaps can
+    # occur between displays with different scaling or vertical offsets.
+    def distance(name):
+        l, t, r, b = screens[name][0]
+        return max(l-x, 0, x-r+1)**2 + max(t-y, 0, y-b+1)**2
+    return min(screens, key=distance)
 
 
 def startup_command():
@@ -154,6 +192,42 @@ def check_data(path, history):
     raise ValueError("没有可用的便签备份，未覆盖原文件。")
 
 
+def glass_shell(canvas, w, h, px):
+    """Draw a cool reflected rim, with the strongest light at the upper left."""
+    radius = min(px(36), h//2, w//2)
+    for depth, color in enumerate(("#8098b4", "#405773", "#364b66", "#30435c",
+                                    "#2d3e55", "#2a3a50", "#28374c", SHELL)):
+        d = px(depth)
+        if d >= radius:
+            break
+        r, x, y = radius, w-d, h-d
+        canvas.create_polygon(d,r, d,d, r,d, w-r,d, x,d, x,r, x,h-r, x,y,
+                              w-r,y, r,y, d,y, d,h-r, smooth=True, splinesteps=24, fill=color, outline="")
+    r = radius
+    for y, colors in ((1, ("#a6dbec", "#e1f2ff", "#a9c0dc", "#8096b3", "#637693", "#576989")),
+                      (h-2, ("#455873", "#4a607b", "#627e98", "#7f9eb5", "#9ac5d6", "#708ca6"))):
+        for i, color in enumerate(colors):
+            canvas.create_line(r+(w-2*r)*i/6, y, r+(w-2*r)*(i+1)/6, y, fill=color, width=px(1))
+    canvas.create_line(1, r/2, 1,1, r/2,1, r,1, smooth=True, fill="#a6dbec", width=px(1))
+    canvas.create_line(w-2, h-r/2, w-2,h-2, w-r/2,h-2, w-r,h-2, smooth=True, fill="#80a7bb", width=px(1))
+
+
+def pill(widget, accent):
+    """A reusable rounded button image with a light-catching upper edge."""
+    w, h = widget.winfo_reqwidth(), widget.winfo_reqheight()
+    img = tk.PhotoImage(master=widget, width=w, height=h)
+    start, end = ((57, 104, 107), (34, 64, 73)) if accent else ((66, 85, 110), (39, 53, 74))
+    r = min(w, h) / 2
+    for y in range(h):
+        dy = max(0, abs(y+.5-h/2)-(h/2-r))
+        pad = round(r - math.sqrt(max(0, r*r-dy*dy)))
+        color = "#%02x%02x%02x" % tuple(round(a+(b-a)*y/h) for a,b in zip(start, end))
+        if y == 0:
+            color = "#85c6c5" if accent else "#8296b2"
+        img.put(color, to=(pad, y, w-pad, y+1))
+    return img
+
+
 class Foreground(tk.Toplevel):
     """Keep the text opaque over a translucent, fully interactive Tk window.
 
@@ -186,7 +260,7 @@ class Foreground(tk.Toplevel):
             for widget in frame.winfo_children():
                 if isinstance(widget, tk.Label):
                     self.labels[widget] = tk.Label(self, **{
-                        key: widget.cget(key) for key in ("font", "anchor", "padx", "pady")})
+                        key: widget.cget(key) for key in ("font", "anchor", "padx", "pady", "compound")})
         self.update_idletasks()
         self.hwnd = user32.GetAncestor(self.winfo_id(), 2)
         # Keep ink above its owner even when the user clicks the underlying editor.
@@ -207,7 +281,8 @@ class Foreground(tk.Toplevel):
         self.geometry(self.master.winfo_geometry())
         for source, label in self.labels.items():
             if source.winfo_ismapped():
-                label.configure(text=source.cget("text"), fg=source.cget("fg"), bg=source.cget("bg"))
+                label.configure(text=source.cget("text"), fg=source.cget("fg"), bg=BG,
+                                image=source.cget("image"))
                 self.tk.call("place", label, *self.bounds(source))
             else:
                 label.place_forget()
@@ -266,9 +341,10 @@ class Island:
         self.notes, self.i = load(path)
         self.scale = max(1, root.winfo_fpixels("1i") / 96)
         self.settings_path = path.with_name("settings.json")
+        self.screens = monitors(root)
+        self.display = display.load(self.settings_path, display.limits(1200, 900))
         self.area = self.work_area()
         self.next_area_check = 0
-        self.display = display.load(self.settings_path, self.size_limits())
         self.measure()
         self.drag = self.drag_target = None
         self.phase = "hidden"
@@ -297,7 +373,7 @@ class Island:
             root.attributes("-alpha", 1)
         self.canvas = tk.Canvas(root, bg=KEY, bd=0, highlightthickness=0, cursor="hand2")
         self.canvas.pack(fill="both", expand=True)
-        self.card = tk.Frame(root, bg=BG)
+        self.card = tk.Frame(root, bg=SHELL)
         self.build()
         self.style_body()
         self.read()
@@ -398,11 +474,12 @@ class Island:
         return ("Microsoft YaHei UI", -self.px(n), "bold" if bold else "normal")
 
     def work_area(self):
-        return primary_area(self.root)
+        return self.screens.get(self.display.monitor, next(iter(self.screens.values())))[1]
 
     def size_limits(self):
         left, top, right, bottom = self.area
-        return display.limits(int((right-left) / self.scale), int((bottom-top) / self.scale))
+        return display.limits(max(self.display.width, int((right-left) / self.scale)),
+                              max(self.display.height, int((bottom-top) / self.scale)))
 
     def measure(self):
         left, top, right, bottom = self.area
@@ -417,6 +494,7 @@ class Island:
         if now < self.next_area_check or self.drag or self.busy or self.anim_job:
             return
         self.next_area_check = now + 1
+        self.screens = monitors(self.root)
         area = self.work_area()
         if area != self.area:
             self.area = area
@@ -457,6 +535,7 @@ class Island:
     def preview_display(self, prefs):
         old = self.display
         self.display = prefs
+        self.area = self.work_area()
         if (old.font_size, old.line_gap) != (prefs.font_size, prefs.line_gap):
             self.style_body()
         self.measure()
@@ -473,7 +552,7 @@ class Island:
         self.remember()
         try:
             dialog = display.SettingsDialog(self.root, self.display, self.size_limits(),
-                                            self.px, self.font, self.preview_display, self.settings_path)
+                                            self.px, self.font, self.preview_display, self.settings_path, self.area)
             self.settings_dialog = dialog
             dialog.show()
             if dialog.saved:
@@ -502,10 +581,7 @@ class Island:
         self.root.geometry(f"{w}x{h}+{left}+{top}")
         c = self.canvas
         c.delete("all")
-        r = min(self.px(23), h // 2)
-        c.create_polygon(0, r, 0, 0, r, 0, w-r, 0, w, 0, w, r,
-                         w, h-r, w, h, w-r, h, r, h, 0, h, 0, h-r,
-                         smooth=True, splinesteps=24, fill=BG)
+        glass_shell(c, w, h, self.px)
         if not progress:
             p = self.px
             middle = h//2
@@ -653,6 +729,7 @@ class Island:
         if not self.open or self.busy or self.anim_job:
             return
         self.cancel("leave_job")
+        self.screens = monitors(self.root)
         pointer = event.x_root, event.y_root
         grab = event.x_root - self.root.winfo_rootx(), event.y_root - self.root.winfo_rooty()
         self.drag = pointer, grab, event.widget is self.heading
@@ -667,14 +744,26 @@ class Island:
             return
         if self.drag_target is None and not self.editing:
             self.handle.focus_set()
-        left, top, right, bottom = self.area
-        px = max(left, min(right-self.width, x-grab[0]))
-        py = max(top, min(bottom-self.height, y-grab[1]))
-        self.root.geometry(f"{self.width}x{self.height}+{px}+{py}")
-        target = self.display.docked(self.area, (self.width, self.height), (x, y), grab)
-        if self.drag_target is None or self.drag_target.edge != target.edge:
+        name = monitor_at(self.screens, x, y)
+        area = self.screens[name][1]
+        left, top, right, bottom = area
+        w = min(self.px(self.display.width), right-left)
+        h = min(self.px(self.display.height), bottom-top)
+        px = max(left, min(right-w, x-grab[0]))
+        py = max(top, min(bottom-h, y-grab[1]))
+        if (w, h) != (self.width, self.height):
+            self.width, self.height = w, h
+            self.canvas.delete("all")
+            glass_shell(self.canvas, w, h, self.px)
+            self.place_card()
+        self.root.geometry(f"{w}x{h}+{px}+{py}")
+        target = replace(self.display, monitor=name).docked(area, (w, h), (x, y), grab)
+        if not self.drag_target or (self.drag_target.edge, self.drag_target.monitor) != (target.edge, name):
             self.cancel("toast_job")
-            self.status.configure(text="松开停靠" + display.EDGES[target.edge])
+            prefix = ""
+            if len(self.screens) > 1:
+                prefix = "主屏 · " if name == next(iter(self.screens)) else "副屏 · "
+            self.status.configure(text=prefix + "松开停靠" + display.EDGES[target.edge])
             self.refresh_foreground()
         self.drag_target = target
 
@@ -707,6 +796,13 @@ class Island:
             self.dock(replace(self.display, edge="top", position=50))
             self.leave()
 
+    def next_screen(self):
+        self.screens = monitors(self.root)
+        names = list(self.screens)
+        index = names.index(self.display.monitor) if self.display.monitor in names else 0
+        self.dock(replace(self.display, monitor=names[(index+1) % len(names)]))
+        self.leave()
+
     def escape(self, event=None):
         if self.drag:
             self.drag = self.drag_target = None
@@ -723,22 +819,37 @@ class Island:
         p = self.px
         self.card.columnconfigure(0, weight=1)
         self.card.rowconfigure(2, weight=1)
-        top = tk.Frame(self.card, bg=BG)
+        top = tk.Frame(self.card, bg=SHELL)
         top.grid(row=0, sticky="ew", pady=(0, p(7)))
-        bottom = tk.Frame(self.card, bg=BG)
+        bottom = tk.Frame(self.card, bg=SHELL)
         bottom.grid(row=4, sticky="ew", pady=(p(8), 0))
-        for row in (1, 3):
-            tk.Frame(self.card, bg=EDGE, height=p(1)).grid(row=row, sticky="ew")
+        inset = tk.Canvas(self.card, bg=SHELL, width=1, height=1, highlightthickness=0)
+        inset.grid(row=2, sticky="nsew")
+
+        def draw_inset(event):
+            w, h = event.width-1, event.height-1
+            r = min(p(21), w//2, h//2)
+            inset.delete("all")
+            inset.create_polygon(0,r, 0,0, r,0, w-r,0, w,0, w,r, w,h-r, w,h, w-r,h, r,h, 0,h, 0,h-r,
+                                 smooth=True, splinesteps=18, fill=BG, outline="#43566e")
+            inset.create_line(r, 1, w-r, 1, fill="#111b2b")
+        inset.bind("<Configure>", draw_inset)
 
         def button(frame, text, action, side="left", accent=False):
-            bg = TINT if accent else BG
             b = tk.Label(frame, text=text, cursor="hand2", font=self.font(13, accent),
-                         padx=p(9), pady=p(6), bg=bg, fg=ACCENT if accent else FG)
-            def highlight(color):
-                b.configure(bg=color)
+                         padx=p(9), pady=p(6), bg=frame.cget("bg"), fg=ACCENT if accent else FG)
+            if text == "固定":
+                b.configure(text="已固定")
+            b.hover = pill(b, False)
+            # Keep pixel dimensions even when the idle button has no visible fill.
+            b.normal = pill(b, True) if accent else tk.PhotoImage(master=b, width=1, height=1)
+            b.configure(text=text, image=b.normal, compound="center", width=b.winfo_reqwidth(),
+                        height=b.winfo_reqheight(), padx=0, pady=0, bd=0)
+            def highlight(active):
+                b.configure(image=b.hover if active else b.normal)
                 self.refresh_foreground()
-            b.bind("<Enter>", lambda e: highlight(HOVER))
-            b.bind("<Leave>", lambda e: highlight(bg))
+            b.bind("<Enter>", lambda e: highlight(True))
+            b.bind("<Leave>", lambda e: highlight(False))
             b.bind("<Button-1>", lambda e: action())
             if side:
                 b.pack(side=side)
@@ -747,22 +858,22 @@ class Island:
         button(top, "•••", self.menu, "right")
         button(top, "＋", self.new, "right")
         self.pin_button = button(top, "固定", self.pin, "right")
-        self.handle = tk.Label(top, text="●", fg=ACCENT, bg=BG, font=self.font(11),
+        self.handle = tk.Label(top, text="●", fg=ACCENT, bg=SHELL, font=self.font(11),
                                cursor="fleur", padx=p(6), pady=p(5))
         self.handle.pack(side="left")
-        self.heading = tk.Label(top, font=self.font(16, True), fg=FG, bg=BG, anchor="w", cursor="fleur")
+        self.heading = tk.Label(top, font=self.font(16, True), fg=FG, bg=SHELL, anchor="w", cursor="fleur")
         for widget in (top, self.handle, self.heading):
             widget.bind("<ButtonPress-1>", self.begin_drag)
             widget.bind("<B1-Motion>", self.move_drag)
             widget.bind("<ButtonRelease-1>", self.end_drag)
         self.handle.bind("<Double-Button-1>", self.center)
-        self.entry = tk.Entry(top, font=self.font(16, True), fg=FG, bg=BG, bd=0, insertbackground=ACCENT,
+        self.entry = tk.Entry(top, font=self.font(16, True), fg=FG, bg=SHELL, bd=0, insertbackground=ACCENT,
                               textvariable=self.title, selectbackground=TINT)
         self.entry.bind("<Return>", lambda e: self.body.focus_set())
         for event in ("<KeyRelease>", "<ButtonRelease-1>", "<B1-Motion>"):
             self.entry.bind(event, self.refresh_foreground)
         self.content = tk.Frame(self.card, bg=BG)
-        self.content.grid(row=2, sticky="nsew", pady=p(10))
+        self.content.grid(row=2, sticky="nsew", padx=p(10), pady=p(10))
         self.content.columnconfigure(0, weight=1)
         self.content.rowconfigure(0, weight=1)
         self.bar = tk.Canvas(self.content, width=p(8), bg=BG, highlightthickness=0, cursor="hand2")
@@ -792,19 +903,20 @@ class Island:
                  bg=BG, fg=SUB).pack(pady=(p(6), p(18)))
         button(self.empty, "  粘贴剪贴板文字  ", self.paste, None, True).pack()
         button(bottom, "‹", lambda: self.step(-1))
-        self.index = tk.Label(bottom, font=self.font(12), bg=BG, fg=SUB)
+        self.index = tk.Label(bottom, font=self.font(12), bg=SHELL, fg=SUB)
         self.index.pack(side="left")
         button(bottom, "›", lambda: self.step(1))
         self.edit_button = button(bottom, " 编辑 ", lambda: self.finish() if self.editing else self.edit(),
                                   "right", True)
         button(bottom, "复制", self.copy, "right")
-        self.status = tk.Label(bottom, fg=SUB, bg=BG, font=self.font(12), anchor="w")
+        self.status = tk.Label(bottom, fg=SUB, bg=SHELL, font=self.font(12), anchor="w")
         self.status.pack(side="left", fill="x", expand=True, padx=p(9))
         self.popup = tk.Menu(self.root, tearoff=False, font=self.font(13))
         self.popup.add_command(label="重命名", command=lambda: self.edit(True))
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
         self.popup.add_command(label="删除当前便签…", command=self.delete)
         self.popup.add_separator()
+        self.popup.add_command(label="移到下一块显示器", command=self.next_screen)
         self.popup.add_command(label="显示设置…", accelerator="Ctrl+,",
                                command=lambda: self.root.after_idle(self.show_settings))
         self.popup.add_separator()
@@ -1044,6 +1156,8 @@ class Island:
                 self.toast("暂时无法复制")
 
     def menu(self):
+        self.screens = monitors(self.root)
+        self.popup.entryconfigure("移到下一块显示器", state="normal" if len(self.screens) > 1 else "disabled")
         self.startup.set(autostart())
         self.busy = True
         try:
@@ -1074,12 +1188,15 @@ def main(home=None):
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 prefs = display.load(folder / "settings.json", display.limits(1200, 900))
-                left, top, right, bottom = primary_area(root)
+                screens = monitors(root)
+                name = prefs.monitor if prefs.monitor in screens else next(iter(screens))
+                left, top, right, bottom = screens[name][1]
+                location = "主屏" if name == next(iter(screens)) else f"副屏 {name.split('DISPLAY')[-1]}"
                 span = bottom-top if prefs.vertical else right-left
                 length = round((TAB_HEIGHT if prefs.vertical else 168) * root.winfo_fpixels("1i") / 96)
                 percent = round(((span-length)*prefs.position + 50*length) / max(1, span))
                 direction = "从上往下" if prefs.vertical else "从左往右"
-                messagebox.showinfo("便签岛", f"便签岛已在运行。请把鼠标移到主屏工作区{display.EDGES[prefs.edge]}"
+                messagebox.showinfo("便签岛", f"便签岛已在运行。请把鼠标移到{location}工作区{display.EDGES[prefs.edge]}"
                                     f"{direction}约 {percent}% 的位置，停留 {prefs.dwell_ms / 1000:g} 秒。")
                 return
             path = folder / "notes.json"

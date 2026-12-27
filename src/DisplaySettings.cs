@@ -14,6 +14,7 @@ namespace IslandNote
     {
         [DataMember(Name = "position", IsRequired = true)] public double Position = 50;
         [DataMember(Name = "edge")] public string Edge = "top";
+        [DataMember(Name = "monitor")] public string Monitor = "";
         [DataMember(Name = "width", IsRequired = true)] public int Width = 466;
         [DataMember(Name = "height", IsRequired = true)] public int Height = 365;
         [DataMember(Name = "hover_ms", IsRequired = true)] public int HoverMs = 400;
@@ -41,6 +42,7 @@ namespace IslandNote
         {
             return new DisplaySettings {
                 Edge = OnSide || Edge == "bottom" ? Edge : "top",
+                Monitor = Monitor ?? "",
                 Position = Double.IsNaN(Position) ? 50 : Math.Min(100, Math.Max(0, Position)),
                 Width = Math.Min(1200, Math.Max(360, Width)),
                 Height = Math.Min(900, Math.Max(250, Height)),
@@ -63,7 +65,7 @@ namespace IslandNote
             bool saved = false;
             try
             {
-                var dialog = new DisplayDialog(this, workArea(), original);
+                var dialog = new DisplayDialog(this, CurrentDisplay().Area, original);
                 dialog.Preview = delegate(DisplaySettings settings) {
                     preferences = settings;
                     PositionWindow();
@@ -93,12 +95,14 @@ namespace IslandNote
             internal readonly Button layoutTab, readingTab, reset, cancel, save;
             internal readonly UniformGrid edges = new UniformGrid { Columns = 4 };
             string edge;
+            readonly string monitor;
             internal Action<DisplaySettings> Preview;
             internal Action<DisplaySettings> Save;
 
             internal DisplayDialog(Island owner, Rect area, DisplaySettings initial)
             {
                 Owner = owner;
+                monitor = initial.Monitor;
                 Title = "显示设置";
                 ShowInTaskbar = false;
                 Topmost = owner.Topmost;
@@ -121,8 +125,8 @@ namespace IslandNote
                 buttonStyle = (Style)owner.root.Resources[typeof(Button)];
                 var contents = new StackPanel();
                 Content = new Border {
-                    Background = new SolidColorBrush(Color.FromRgb(20, 22, 27)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(56, 61, 70)),
+                    Background = (Brush)owner.root.Resources["Glass"],
+                    BorderBrush = (Brush)owner.root.Resources["GlassEdge"],
                     BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18),
                     Padding = new Thickness(21, 17, 21, 16),
                     Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = contents }
@@ -204,7 +208,7 @@ namespace IslandNote
 
             DisplaySettings Values()
             {
-                return new DisplaySettings { Edge = edge, Position = position.Value, Width = (int)width.Value,
+                return new DisplaySettings { Monitor = monitor, Edge = edge, Position = position.Value, Width = (int)width.Value,
                     Height = (int)height.Value, HoverMs = (int)hoverMs.Value, LeaveMs = (int)leaveMs.Value,
                     FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value };
             }

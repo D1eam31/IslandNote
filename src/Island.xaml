@@ -6,6 +6,18 @@
   <Grid.Resources>
     <SolidColorBrush x:Key="Mint" Color="#88E6C5"/>
     <SolidColorBrush x:Key="Sub" Color="#A9AFBB"/>
+    <LinearGradientBrush x:Key="Glass" StartPoint="0,0" EndPoint="0.72,1">
+      <GradientStop Offset="0" Color="#E3394658"/>
+      <GradientStop Offset="0.18" Color="#EB202A3A"/>
+      <GradientStop Offset="0.7" Color="#F0111621"/>
+      <GradientStop Offset="1" Color="#E71A2633"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="GlassEdge" StartPoint="0.18,0" EndPoint="0.8,1">
+      <GradientStop Offset="0" Color="#A5F5FBFF"/>
+      <GradientStop Offset="0.23" Color="#425EC9FF"/>
+      <GradientStop Offset="0.66" Color="#24C2D2EB"/>
+      <GradientStop Offset="1" Color="#71D2F5FF"/>
+    </LinearGradientBrush>
     <Style TargetType="Button">
       <Setter Property="Foreground" Value="#C6CBD5"/>
       <Setter Property="Background" Value="Transparent"/>
@@ -73,7 +85,8 @@
   <Border Name="SideHint" VerticalAlignment="Top" Background="{StaticResource Mint}" IsHitTestVisible="False"
           CornerRadius="2" Opacity="0.85" Visibility="Collapsed"/>
   <Grid Name="Hit" VerticalAlignment="Top" HorizontalAlignment="Center" Background="#01000000" Width="166" Height="38">
-    <Border Name="Shell" Margin="0,5,0,0" CornerRadius="20" BorderThickness="1" BorderBrush="#393C43" Background="#101115">
+    <Border Name="Shell" Margin="0,5,0,0" CornerRadius="22" BorderThickness="1"
+            BorderBrush="{StaticResource GlassEdge}" Background="{StaticResource Glass}">
       <Grid ClipToBounds="True">
         <Grid Name="Mini" Margin="14,0" Cursor="Hand">
           <Grid.ColumnDefinitions>
@@ -94,7 +107,7 @@
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="32"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Border Name="Handle" Cursor="SizeAll" Background="Transparent" ToolTip="拖到屏幕边缘停靠，双击回到顶部居中">
+            <Border Name="Handle" Cursor="SizeAll" Background="Transparent" ToolTip="拖到任意屏幕，松开自动靠边，双击回到本屏顶部居中">
               <Image Source="{StaticResource Logo}" Width="20" Height="22" HorizontalAlignment="Left"/>
             </Border>
             <TextBlock Name="TitleView" Grid.Column="1" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"

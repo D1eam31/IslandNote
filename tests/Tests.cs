@@ -81,8 +81,9 @@ namespace IslandNote
             byte[] original = File.ReadAllBytes(notes);
             Expect(store.LoadSettings(.75).Position == 75, "legacy position migration");
             Rect area = new Rect(-30000, -30000, 1360, 800);
-            workArea = delegate { return area; };
+            displays = new[] { new DisplayTarget("main", area, area, true) };
             var shell = Get<Border>("Shell");
+            Expect(shell.Background is LinearGradientBrush && shell.BorderBrush is LinearGradientBrush, "glass finish");
             var document = reader.Document;
             InteractWithSettings(delegate(DisplayDialog dialog) {
                 dialog.position.Value = 0;
@@ -179,6 +180,7 @@ namespace IslandNote
             Pump(170);
             Expect(expanded, "custom hover applied");
             area = new Rect(-30000, -30000, 480, 325);
+            displays = new[] { new DisplayTarget("main", area, area, true) };
             PositionWindow();
             Expect(Width == 480 && Height == 325, "work area clamping");
             SetPin(true);
@@ -211,7 +213,8 @@ namespace IslandNote
         void CheckDocking(string folder)
         {
             var area = new Rect(-30000, -30000, 1400, 800);
-            workArea = delegate { return area; };
+            var primary = new DisplayTarget("main", area, area, true);
+            displays = new[] { primary };
             PositionWindow();
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             var handle = Get<FrameworkElement>("Handle");
@@ -305,12 +308,30 @@ namespace IslandNote
             drag(new Point(area.Right - 2, area.Top + 125));
             release();
             Expect(preferences.Edge == "right" && Left + Width == area.Right && Top == area.Top + 100, "right snap");
+            var other = new Rect(area.Left - 900, area.Top - 200, 900, 600);
+            var secondary = new DisplayTarget("external",
+                new Rect(other.Left, other.Top, 900, 640), other, false);
+            displays = new[] { primary, secondary };
+            press();
+            drag(new Point(other.Left + 172, other.Bottom + 15));
+            release();
+            Expect(Top + Height == other.Bottom && Left == other.Left + 150, "external taskbar");
+            press();
+            drag(new Point(other.Right - 1, other.Top + 75));
+            release();
+            saved = store.LoadSettings(0);
+            Expect(saved.Monitor == "external" && saved.Edge == "right" && saved.Position == 25 &&
+                Left + Width == other.Right, "cross-screen snap and position");
             using (var stream = Tests.Layout())
             {
                 var restart = new Island(new Storage(folder), stream, delegate { });
                 try
                 {
-                    restart.workArea = workArea;
+                    restart.displays = new[] { primary };
+                    restart.PositionWindow();
+                    Expect(restart.Left + restart.Width == area.Right && restart.Top == area.Top + 100,
+                        "unplugged external falls back to primary");
+                    restart.displays = new[] { secondary, primary };
                     restart.cursorPosition = delegate { return new Point(-10, -10); };
                     restart.PositionWindow();
                     restart.Topmost = false;
@@ -325,7 +346,7 @@ namespace IslandNote
                 finally { restart.Close(); }
             }
             CenterIsland();
-            Expect(preferences.Edge == "top" && preferences.Position == 50 && Top == area.Top, "center returns to top");
+            Expect(preferences.Edge == "top" && preferences.Position == 50 && Top == other.Top, "center returns to top");
         }
 
         internal static void CheckWindow(Stream layout)

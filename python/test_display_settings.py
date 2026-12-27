@@ -40,7 +40,7 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(display.load(path, bounds), prefs)
             self.assertEqual(set(json.loads(path.read_text())), {
                 "position", "width", "height", "dwell_ms", "font_size", "line_gap",
-                "transparency", "leave_ms", "edge"})
+                "transparency", "leave_ms", "edge", "monitor"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):
