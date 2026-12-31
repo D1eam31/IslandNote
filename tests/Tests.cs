@@ -21,7 +21,7 @@ namespace IslandNote
             Console.WriteLine("PASS link parser and storage");
             using (var stream = Layout()) Island.CheckWindow(stream);
             using (var stream = Layout()) Island.CheckFeatures(stream);
-            Console.WriteLine("PASS WPF fullscreen guard, motion, shortcut capture, list search, pinning and drag ordering");
+            Console.WriteLine("PASS WPF fullscreen guard, motion, shortcut capture, search, pins, order, categories and tags");
             Console.WriteLine("PASS WPF four-edge docking, side hints, dwell, pass-through, editing, links, pin, scroll, settings and restart");
         }
 

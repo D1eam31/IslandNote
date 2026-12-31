@@ -116,6 +116,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(app["backup"].restore(self.path, island.history, version), (saved, selected))
         self.assertEqual(app["load"](self.path), (saved, selected))
 
+    def test_classify_current_during_edit_and_backup(self):
+        island = self.island
+        island.quick_capture()
+        self.expand()
+        island.edit()
+        island.body.insert("end", " draft")
+        def label(editor):
+            editor.group.set("项目")
+            editor.tags.set("A、B，a")
+            editor._save()
+        with patch.object(app["LabelEditor"], "show", label):
+            island.browse(labels=True)
+        self.assertTrue(island.editing)
+        notes, selected = app["load"](self.path)
+        self.assertEqual(notes[selected]["tags"], ["A", "B"])
+        self.assertEqual(notes[selected]["category"], "项目")
+        self.assertTrue(notes[selected]["body"].endswith(" draft"))
+        backup = island.save_version(force=True)
+        island.quick_capture()
+        self.assertNotIn("tags", island.notes[-1])
+        self.assertEqual(app["backup"].restore(self.path, island.history, backup), (notes, selected))
+
     def test_search_scroll_and_highlight(self):
         island = self.island
         self.root.clipboard_get.return_value = "line\n"*150 + "Last Match"

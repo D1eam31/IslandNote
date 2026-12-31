@@ -17,6 +17,7 @@ namespace IslandNote
             public string Number { get; set; }
             public string Title { get; set; }
             public string Preview { get; set; }
+            public string Labels { get; set; }
         }
 
         bool searching;
@@ -30,7 +31,8 @@ namespace IslandNote
             library = Get<Grid>("Library");
             matches = Get<ListBox>("Matches");
             query = Get<TextBox>("Query");
-            query.TextChanged += delegate { FilterNotes(); };
+            SetupLabels();
+            query.TextChanged += delegate { if (!updatingFilters) FilterNotes(); };
             Btn("Dismiss").Click += delegate { CloseList(); };
             matches.AddHandler(Button.ClickEvent, new RoutedEventHandler(delegate(object sender, RoutedEventArgs e) {
                 var button = e.OriginalSource as Button;
@@ -43,6 +45,7 @@ namespace IslandNote
                     book.TogglePin(row.Index);
                     SaveOrder(moved);
                 }
+                else if ((string)button.Tag == "Labels") EditLabels(book.Notes[row.Index]);
                 else OpenResult(row);
             }));
             SetupReorder();
@@ -50,21 +53,22 @@ namespace IslandNote
 
         void ShowList()
         {
-            if (modal || dragging) return;
+            if (modal || dragging || labelNote != null) return;
             Expand();
             leave.Stop();
             if (!searching) previousFocus = Keyboard.FocusedElement;
             searching = true;
             panel.Visibility = Visibility.Collapsed;
             library.Visibility = Visibility.Visible;
-            if (query.Text.Length > 0) query.Clear(); else FilterNotes();
+            RefreshFilters(true);
             Activate();
             // Let the context menu release focus first.
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate { if (searching) query.Focus(); }));
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate { if (searching && labelNote == null) query.Focus(); }));
         }
 
         void CloseList()
         {
+            if (labelNote != null) FinishLabels(false);
             CancelReorder();
             searching = false;
             library.Visibility = Visibility.Collapsed;
@@ -92,24 +96,33 @@ namespace IslandNote
         {
             CancelReorder();
             string term = query.Text.Trim();
+            bool filtered = HasFilter;
+            string category = FilterValue(categoryFilter), tag = FilterValue(tagFilter);
             ListHelp();
             LabelFor("SearchPrompt").Visibility = ShowIf(query.Text.Length == 0);
             var results = new List<SearchRow>();
             for (int index = 0; index < book.Notes.Count; index++)
             {
                 Note note = book.Notes[index];
+                if (category != null && !String.Equals(note.Category, category, StringComparison.OrdinalIgnoreCase)) continue;
+                if (tag != null && (tag == "" ? note.Tags.Length != 0 :
+                    !Array.Exists(note.Tags, t => String.Equals(t, tag, StringComparison.OrdinalIgnoreCase)))) continue;
                 string title = Caption(note);
                 int at = note.Body.IndexOf(term, StringComparison.OrdinalIgnoreCase);
-                if (at < 0 && title.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (at < 0 && title.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    note.Category.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    !Array.Exists(note.Tags, t => t.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 results.Add(new SearchRow { Index = index, Title = title, Preview = Snippet(note.Body, at),
-                    Pinned = note.Pinned, Filtered = term.Length > 0,
+                    Pinned = note.Pinned, Filtered = filtered,
+                    Labels = (note.Category == "" ? "未分类" : note.Category) +
+                        (note.Tags.Length == 0 ? "" : "   ·   #" + String.Join("  #", note.Tags)),
                     Number = (index == book.Selected ? "当前  ·  " : "") + (index + 1) });
             }
             matches.ItemsSource = results;
             LabelFor("NoMatches").Visibility = ShowIf(results.Count == 0);
-            LabelFor("MatchCount").Text = term.Length == 0 ? results.Count + " 条" : results.Count + " / " + book.Notes.Count;
+            LabelFor("MatchCount").Text = !filtered ? results.Count + " 条" : results.Count + " / " + book.Notes.Count;
             if (results.Count > 0) FocusResult(focus != null ? results.FindIndex(r => book.Notes[r.Index] == focus) :
-                term.Length == 0 && !book.Notes[0].Pinned ? book.Selected : 0);
+                !filtered && !book.Notes[0].Pinned ? book.Selected : 0);
         }
 
         void FocusResult(int index)
@@ -129,6 +142,18 @@ namespace IslandNote
 
         void SearchKeys(KeyEventArgs e)
         {
+            if (labelNote != null)
+            {
+                if (e.Key == Key.Escape || e.Key == Key.Enter)
+                {
+                    FinishLabels(e.Key == Key.Enter);
+                    e.Handled = true;
+                }
+                return;
+            }
+            if (categoryFilter.IsDropDownOpen || tagFilter.IsDropDownOpen) return;
+            if ((categoryFilter.IsKeyboardFocusWithin || tagFilter.IsKeyboardFocusWithin) &&
+                (e.Key == Key.Up || e.Key == Key.Down)) return;
             if (reordering != null)
             {
                 if (e.Key == Key.Escape) CancelReorder();

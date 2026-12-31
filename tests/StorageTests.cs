@@ -24,6 +24,9 @@ namespace IslandNote
                     book.Notes[0].Title == "" && book.Position == .5, "empty defaults");
                 File.WriteAllText(main, "{\"Notes\":[{\"Body\":\"first\"},{\"Body\":\"second\"}],\"Selected\":1}");
                 var legacy = store.Load();
+                Check(legacy.Notes[0].Category == "" && legacy.Notes[0].Tags.Length == 0, "old notes have no labels");
+                Check(String.Join("/", Note.ParseTags(" ，工作, WIP、wip ;Urgent； 工作， ;")) == "工作/WIP/Urgent",
+                    "split, trim and deduplicate labels");
                 Check(!legacy.Notes[0].Pinned && !legacy.Notes[1].Pinned && legacy.Selected == 1, "old notes keep order without pin flags");
                 legacy.Notes[1].Pinned = true;
                 store.Save(legacy);

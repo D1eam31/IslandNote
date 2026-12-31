@@ -14,8 +14,8 @@ namespace IslandNote
         void ListHelp()
         {
             LabelFor("ListHint").Text = saveError ? "调整尚未保存，请检查磁盘" :
-                String.IsNullOrWhiteSpace(query.Text) ? "拖动左侧手柄排序    ↑ ↓ 选择    Enter 打开    Esc 返回" :
-                "清空搜索后可拖动排序    Enter 打开    Esc 返回";
+                !HasFilter ? "拖动左侧手柄排序    ↑ ↓ 选择    Enter 打开    Esc 返回" :
+                "清空搜索和筛选后可排序    Enter 打开    Esc 返回";
         }
 
         void SaveOrder(Note moved)
@@ -86,7 +86,7 @@ namespace IslandNote
             var from = reordering;
             var to = DragTarget(point);
             CancelReorder();
-            if (to == null || !String.IsNullOrWhiteSpace(query.Text)) return;
+            if (to == null || HasFilter) return;
             if (book.MoveWithinGroup(from.Index, to.Index)) SaveOrder(book.Notes[to.Index]);
         }
 

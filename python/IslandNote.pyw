@@ -20,7 +20,7 @@ import backup
 import desktop
 from backdrop import Backdrop
 import display_settings as display
-from note_browser import NoteBrowser
+from note_browser import NoteBrowser, LabelEditor
 
 
 BG, FG, SUB = "#182232", "#f6faff", "#b7c7dc"
@@ -1065,6 +1065,8 @@ class Island:
         self.popup = tk.Menu(self.root, tearoff=False, font=self.font(13))
         self.popup.add_command(label="便签列表与搜索…", accelerator="Ctrl+F",
                                command=lambda: self.root.after_idle(self.browse))
+        self.popup.add_command(label="分类与标签…",
+                               command=lambda: self.root.after_idle(self.browse, None, True))
         self.popup.add_separator()
         self.popup.add_command(label="重命名", command=lambda: self.edit(True))
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
@@ -1199,7 +1201,7 @@ class Island:
         if first:
             self.save_version()
 
-    def browse(self, event=None):
+    def browse(self, event=None, labels=False):
         if self.busy or self.drag or not self.open:
             return "break"
         self.settle_opening()
@@ -1209,6 +1211,12 @@ class Island:
             self.remember()
             self.flush()
             if self.error:
+                return "break"
+            if labels:
+                LabelEditor(self.root, self.notes, self.i, self.px, self.font,
+                            self.area, self.save_order).show()
+                if self.editing:
+                    self.body.focus_set()
                 return "break"
             browser = NoteBrowser(self.root, self.notes, self.i, self.px, self.font, self.area,
                                   save_order=self.save_order)

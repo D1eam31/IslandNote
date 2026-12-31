@@ -165,6 +165,74 @@ namespace IslandNote
             Expect(editing && editor.SelectionLength == 1 && editor.Text == current.Body, "sorting preserves live editor");
         }
 
+        void CheckLabels(string folder)
+        {
+            var current = Current;
+            Note other = book.Notes[2];
+            preferences.Width = 360;
+            preferences.Height = 250;
+            PositionWindow();
+            ShowList();
+            Action<int, string> press = delegate(int index, string tag) {
+                matches.ScrollIntoView(matches.Items[index]);
+                Pump(70);
+                RowAction(matches.ItemContainerGenerator.ContainerFromIndex(index), tag).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            };
+            press(2, "Labels");
+            Pump(80);
+            Expect(labelNote == other && !library.IsVisible && Btn("SaveLabels").IsVisible &&
+                Btn("SaveLabels").TranslatePoint(new Point(0, 30), root).Y <= Height, "label editor fits smallest layout");
+            categoryEdit.Text = "  项目受理  ";
+            tagsEdit.Text = " Todo,待办；todo、审核;  ，  ";
+            ClickButton("SaveLabels");
+            var saved = new Storage(folder).Load();
+            Expect(saved.Notes[2].Category == "项目受理" && String.Join("/", saved.Notes[2].Tags) == "Todo/待办/审核" &&
+                Current == current && saved.Selected == 0 && editing && editor.SelectionLength == 1, "labels saved on noncurrent note, no draft changes");
+            query.Text = "受理";
+            Expect(matches.Items.Count == 1 && ((SearchRow)matches.SelectedItem).Labels.Contains("#审核"), "category keyword and labels");
+            query.Text = "todo";
+            Expect(matches.Items.Count == 1 && ((SearchRow)matches.SelectedItem).Index == 2, "tag keyword ignores case");
+            categoryFilter.IsDropDownOpen = true;
+            Pump(80);
+            var popup = (System.Windows.Controls.Primitives.Popup)categoryFilter.Template.FindName("PART_Popup", categoryFilter);
+            Expect(popup.IsOpen && popup.Child.RenderSize.Width > 80 && popup.Child.RenderSize.Height > 50, "filter popup opens");
+            categoryFilter.IsDropDownOpen = false;
+            categoryFilter.SelectedIndex = 2;
+            tagFilter.SelectedIndex = 2;
+            query.Text = "纪要";
+            Expect(matches.Items.Count == 1 && ((SearchRow)matches.SelectedItem).Filtered, "combine title and both filters");
+            query.Clear();
+            press(0, "Pin");
+            Expect(other.Pinned && book.Notes[0] == other && Current == current && book.Selected == 1 &&
+                matches.Items.Count == 1 && HasFilter, "pin under filters preserves selection and filters");
+            Pump(70);
+            RowAction(matches.ItemContainerGenerator.ContainerFromIndex(0), "Grip").RaiseEvent(
+                new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            Expect(reordering == null, "category and tag filter prevents dragging");
+            tagFilter.SelectedIndex = 1;
+            Expect(matches.Items.Count == 0, "no labels within category");
+            categoryFilter.SelectedIndex = 1;
+            Expect(matches.Items.Count == 2, "uncategorized and no tags");
+            ClickButton("ResetFilters");
+            Expect(!HasFilter && matches.Items.Count == 3, "reset filters");
+            press(0, "Labels");
+            ClickButton("ClearLabels");
+            ClickButton("CancelLabels");
+            Expect(other.Category == "项目受理" && other.Tags.Length == 3, "cancel clearing labels");
+            press(0, "Labels");
+            categoryEdit.Text = "新的分类";
+            tagsEdit.Text = "更新";
+            ClickButton("SaveLabels");
+            Expect(categoryFilter.Items.Count == 3 && tagFilter.Items.Count == 3 && other.Tags[0] == "更新", "refresh options after edit");
+            press(0, "Labels");
+            ClickButton("ClearLabels");
+            ClickButton("SaveLabels");
+            saved = new Storage(folder).Load();
+            Expect(saved.Notes[0].Category == "" && saved.Notes[0].Tags.Length == 0 && saved.Selected == 1 &&
+                saved.Notes[0].Pinned && categoryFilter.Items.Count == 2 && tagFilter.Items.Count == 2, "clear fields, preserve ordering");
+            CloseList();
+        }
+
         internal static void CheckFeatures(Stream layout)
         {
             CheckFullscreenGeometry();
@@ -215,6 +283,7 @@ namespace IslandNote
                 Expect(w.expanded && w.IsVisible && !w.shrinking && w.hit.Width == w.Width, "reopen interrupts shrink");
                 w.CheckCaptureAndSearch(folder);
                 w.CheckOrdering(folder);
+                w.CheckLabels(folder);
             }
             finally
             {

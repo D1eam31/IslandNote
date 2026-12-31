@@ -13,11 +13,43 @@ VERSION = re.compile(r"notes-[0-9]{8}-[0-9]{6}-[0-9]{6}\.json")
 ORIGINAL = "migration-original.json"
 
 
+def parse_tags(values):
+    """Accept editor text or a stored list, preserving first spelling and order."""
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, list) or not all(isinstance(t, str) for t in values):
+        raise ValueError("便签标签无效")
+    unique = {}
+    for value in values:
+        for part in re.split(r"[,，、;；\r\n]+", value):
+            tag = part.strip()
+            if tag:
+                tag.encode("utf-8")
+                unique.setdefault(tag.casefold(), tag)
+    return list(unique.values())
+
+
+def classified(note, category, tags):
+    if not isinstance(category, str):
+        raise ValueError("便签分类无效")
+    category = " ".join(category.splitlines()).strip()
+    category.encode("utf-8")
+    result = note.copy()
+    result.pop("category", None)
+    result.pop("tags", None)
+    if category:
+        result["category"] = category
+    labels = parse_tags(tags)
+    if labels:
+        result["tags"] = labels
+    return result
+
+
 def decode(raw):
     data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("notes"), list) or not data["notes"]:
         raise ValueError("便签列表无效")
-    for note in data["notes"]:
+    for index, note in enumerate(data["notes"]):
         if not isinstance(note, dict) or not all(isinstance(note.get(k), str) for k in ("title", "body")):
             raise ValueError("便签内容无效")
         # Reject unpaired escaped surrogates that cannot be displayed or saved as UTF-8.
@@ -25,6 +57,8 @@ def decode(raw):
         note["body"].encode("utf-8")
         offset = note.get("offset", 0)
         note["offset"] = offset if isinstance(offset, (int, float)) and 0 <= offset <= 1 else 0
+        if "category" in note or "tags" in note:
+            data["notes"][index] = classified(note, note.get("category", ""), note.get("tags", []))
     notes = data["notes"]
     i = data.get("selected", 0)
     selected = notes[i if type(i) is int and 0 <= i < len(notes) else 0]

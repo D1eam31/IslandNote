@@ -14,6 +14,27 @@ namespace IslandNote
         [DataMember(IsRequired = true)] public string Body = "";
         [DataMember] public double Offset;
         [DataMember(EmitDefaultValue = false)] public bool Pinned;
+        [DataMember] public string Category = "";
+        [DataMember] public string[] Tags = new string[0];
+
+        internal static string[] ParseTags(string input)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var tags = new List<string>();
+            foreach (string part in (input ?? "").Split(',', '，', '、', ';', '；'))
+            {
+                string tag = part.Trim();
+                if (tag.Length > 0 && seen.Add(tag)) tags.Add(tag);
+            }
+            return tags.ToArray();
+        }
+
+        [OnDeserialized]
+        void RestoreLabels(StreamingContext context)
+        {
+            Category = (Category ?? "").Trim();
+            Tags = Tags == null ? new string[0] : ParseTags(String.Join(",", Tags));
+        }
     }
 
     [DataContract]

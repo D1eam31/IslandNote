@@ -6,7 +6,8 @@ import tkinter as tk
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from note_browser import NoteBrowser, reorder, search_notes, snippet
+from note_browser import LabelEditor, NoteBrowser, reorder, search_notes, snippet
+from backup import classified
 
 
 def note(title="", body=""):
@@ -14,6 +15,22 @@ def note(title="", body=""):
 
 
 class SearchTests(unittest.TestCase):
+    def test_labels_exact_filters_and_keyword(self):
+        notes = [classified(note("one", "body"), "  Work ", "Paper， paper、待办；2026;，"),
+                 classified(note("two", "body"), "Homework", "paperwork"),
+                 note("three", "body"), classified(note("four"), "", "Paper")]
+        def found(*args):
+            return [m[0] for m in search_notes(notes, *args) if m is not None]
+        self.assertEqual(notes[0]["tags"], ["Paper", "待办", "2026"])
+        self.assertEqual(found("body", "work", "PAPER"), [0])
+        self.assertEqual(found("work"), [0, 1])
+        self.assertEqual(found("待办"), [0])
+        self.assertEqual(found("", "", None), [2, 3])
+        self.assertEqual(found("", None, ""), [2])
+        self.assertEqual(found("", None, "paper"), [0, 3])
+        self.assertEqual(found("three", "Work"), [])
+        self.assertEqual(classified(notes[0], "", ""), note("one", "body"))
+
     def test_duplicate_notes_keep_identity_and_order(self):
         notes = [note("same", "same") for _ in range(5)]
         notes[0]["pinned"] = notes[1]["pinned"] = True
@@ -207,6 +224,43 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(d.current, 991)
         self.assertIn("未保存", d.footer.cget("text"))
         d.destroy()
+
+    def test_label_editor_and_filtered_selection(self):
+        d = self.make_dialog()
+        d.deiconify()
+        self.root.update()
+        def fill():
+            editor = next(w for w in d.winfo_children() if isinstance(w, LabelEditor))
+            editor.group.set("研究")
+            editor.tags.set("文献，重要、文献")
+            editor._toggle("重要")
+            editor._toggle("进度")
+            editor._save()
+        d.after(40, fill)
+        fallback = d.after(1500, lambda: [w.destroy() for w in d.winfo_children()
+                                         if isinstance(w, LabelEditor)])
+        d.listing.event_generate("<Button-1>", x=d.listing.winfo_width()-107, y=35)
+        d.after_cancel(fallback)
+        self.assertEqual(d.categories, ["研究"])
+        self.assertEqual(d.labels, ["文献", "进度"])
+        d.category_pick.options.invoke(2)
+        d.tag_pick.options.invoke(3)
+        d.query.set("正文")
+        while d.job is not None:
+            self.root.update()
+        self.assertEqual([m[0] for m in d.matches], [988])
+        d._nudge(1)
+        self.assertEqual(d.notes[988]["title"], "标题 988")
+        d._pin()
+        while d.job is not None:
+            self.root.update()
+        self.assertEqual(d.matches[0][0], 0)
+        self.assertEqual(d.notes[0]["tags"], ["文献", "进度"])
+        d.reset.invoke()
+        self.assertFalse(d.filtered)
+        d._choose("category", "研究")
+        d._accept()
+        self.assertEqual(d.result, 0)
 
 
 if __name__ == "__main__":
