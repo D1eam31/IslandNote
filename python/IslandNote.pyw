@@ -1189,6 +1189,16 @@ class Island:
             self.save_version()
         self.notify_capture(f"已收藏第 {len(notes)} 条便签")
 
+    def save_order(self, notes, current):
+        # Write before switching the live list. Keep editor state and undo history.
+        first = not self.path.exists()
+        save(self.path, notes, current)
+        self.notes, self.i = notes, current
+        self.index.configure(text=f"{self.i+1} / {len(notes)}")
+        self.refresh_foreground()
+        if first:
+            self.save_version()
+
     def browse(self, event=None):
         if self.busy or self.drag or not self.open:
             return "break"
@@ -1200,7 +1210,8 @@ class Island:
             self.flush()
             if self.error:
                 return "break"
-            browser = NoteBrowser(self.root, self.notes, self.i, self.px, self.font, self.area)
+            browser = NoteBrowser(self.root, self.notes, self.i, self.px, self.font, self.area,
+                                  save_order=self.save_order)
             index = browser.show()
             if index is None:
                 if self.editing:

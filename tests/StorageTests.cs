@@ -22,6 +22,13 @@ namespace IslandNote
                 var book = store.Load();
                 Check(book.Notes.Count == 1 && book.Notes[0].Body == "" &&
                     book.Notes[0].Title == "" && book.Position == .5, "empty defaults");
+                File.WriteAllText(main, "{\"Notes\":[{\"Body\":\"first\"},{\"Body\":\"second\"}],\"Selected\":1}");
+                var legacy = store.Load();
+                Check(!legacy.Notes[0].Pinned && !legacy.Notes[1].Pinned && legacy.Selected == 1, "old notes keep order without pin flags");
+                legacy.Notes[1].Pinned = true;
+                store.Save(legacy);
+                legacy = store.Load();
+                Check(legacy.Notes[0].Body == "second" && legacy.Selected == 0 && legacy.Notes[0].Pinned, "repair mixed groups without losing current note");
 
                 string config = Path.Combine(folder, "settings.json");
                 File.WriteAllText(config, "{\"position\":28.5,\"width\":520,\"height\":380,\"hover_ms\":650}");

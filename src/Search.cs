@@ -12,6 +12,8 @@ namespace IslandNote
         sealed class SearchRow
         {
             internal int Index;
+            public bool Pinned { get; set; }
+            public bool Filtered { get; set; }
             public string Number { get; set; }
             public string Title { get; set; }
             public string Preview { get; set; }
@@ -30,12 +32,20 @@ namespace IslandNote
             query = Get<TextBox>("Query");
             query.TextChanged += delegate { FilterNotes(); };
             Btn("Dismiss").Click += delegate { CloseList(); };
-            matches.PreviewMouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) {
-                var item = ItemsControl.ContainerFromElement(matches, e.OriginalSource as DependencyObject) as ListBoxItem;
-                if (item == null) return;
+            matches.AddHandler(Button.ClickEvent, new RoutedEventHandler(delegate(object sender, RoutedEventArgs e) {
+                var button = e.OriginalSource as Button;
+                var row = button == null ? null : button.DataContext as SearchRow;
+                if (row == null) return;
                 e.Handled = true;
-                OpenResult(item.Content as SearchRow);
-            };
+                if ((string)button.Tag == "Pin")
+                {
+                    Note moved = book.Notes[row.Index];
+                    book.TogglePin(row.Index);
+                    SaveOrder(moved);
+                }
+                else OpenResult(row);
+            }));
+            SetupReorder();
         }
 
         void ShowList()
@@ -55,6 +65,7 @@ namespace IslandNote
 
         void CloseList()
         {
+            CancelReorder();
             searching = false;
             library.Visibility = Visibility.Collapsed;
             matches.ItemsSource = null;
@@ -77,9 +88,11 @@ namespace IslandNote
                 .Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim() + (end < body.Length ? "…" : "");
         }
 
-        void FilterNotes()
+        void FilterNotes(Note focus = null)
         {
+            CancelReorder();
             string term = query.Text.Trim();
+            ListHelp();
             LabelFor("SearchPrompt").Visibility = ShowIf(query.Text.Length == 0);
             var results = new List<SearchRow>();
             for (int index = 0; index < book.Notes.Count; index++)
@@ -89,12 +102,14 @@ namespace IslandNote
                 int at = note.Body.IndexOf(term, StringComparison.OrdinalIgnoreCase);
                 if (at < 0 && title.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 results.Add(new SearchRow { Index = index, Title = title, Preview = Snippet(note.Body, at),
+                    Pinned = note.Pinned, Filtered = term.Length > 0,
                     Number = (index == book.Selected ? "当前  ·  " : "") + (index + 1) });
             }
             matches.ItemsSource = results;
             LabelFor("NoMatches").Visibility = ShowIf(results.Count == 0);
             LabelFor("MatchCount").Text = term.Length == 0 ? results.Count + " 条" : results.Count + " / " + book.Notes.Count;
-            if (results.Count > 0) FocusResult(term.Length == 0 ? book.Selected : 0);
+            if (results.Count > 0) FocusResult(focus != null ? results.FindIndex(r => book.Notes[r.Index] == focus) :
+                term.Length == 0 && !book.Notes[0].Pinned ? book.Selected : 0);
         }
 
         void FocusResult(int index)
@@ -114,6 +129,12 @@ namespace IslandNote
 
         void SearchKeys(KeyEventArgs e)
         {
+            if (reordering != null)
+            {
+                if (e.Key == Key.Escape) CancelReorder();
+                e.Handled = true;
+                return;
+            }
             switch (e.Key)
             {
                 case Key.Escape: CloseList(); break;

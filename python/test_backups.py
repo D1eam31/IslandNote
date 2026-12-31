@@ -33,6 +33,15 @@ class BackupTests(unittest.TestCase):
         return sorted(p for p in self.folder.glob("*.json")
                       if re.fullmatch(r"notes-\d{8}-\d{6}-\d{6}\.json", p.name))
 
+    def test_mixed_pins_preserve_selection_and_legacy_offsets(self):
+        raw = json.loads(self.write("正文"))
+        raw["notes"].extend([dict(raw["notes"][0], pinned=True),
+                             dict(raw["notes"][1], pinned=True)])
+        notes, selected = backup.decode(json.dumps(raw).encode())
+        self.assertEqual(selected, 3)
+        self.assertEqual(notes[3]["offset"], .375)
+        self.assertEqual(notes, raw["notes"][2:] + raw["notes"][:2])
+
     def test_missing_and_invalid_data_never_become_backups(self):
         self.assertIsNone(backup.snapshot(self.data, self.folder))
         for raw in (b"{", b"null", b'{"notes":[]}', b'{"notes":[{"title":"a","body":3}]}'):

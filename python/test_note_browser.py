@@ -6,7 +6,7 @@ import tkinter as tk
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from note_browser import NoteBrowser, search_notes, snippet
+from note_browser import NoteBrowser, reorder, search_notes, snippet
 
 
 def note(title="", body=""):
@@ -14,6 +14,25 @@ def note(title="", body=""):
 
 
 class SearchTests(unittest.TestCase):
+    def test_duplicate_notes_keep_identity_and_order(self):
+        notes = [note("same", "same") for _ in range(5)]
+        notes[0]["pinned"] = notes[1]["pinned"] = True
+        for current in range(5):
+            for source in range(5):
+                for dest in range(5):
+                    result, active, moved = reorder(notes, current, source, dest)
+                    self.assertIs(result[active], notes[current])
+                    self.assertIs(result[moved], notes[source])
+                    self.assertEqual(moved, dest if (source < 2) == (dest < 2) else source)
+        result, active, moved = reorder(notes, 1, 4)
+        self.assertEqual((active, moved), (2, 0))
+        self.assertIs(result[active], notes[1])
+        self.assertNotIn("pinned", notes[4])
+        result, active, moved = reorder(result, 1, 1)
+        self.assertEqual((active, moved), (2, 2))
+        self.assertFalse(result[active]["pinned"])
+        self.assertIs(result[1], notes[1])
+
     def test_literal_matching_and_original_positions(self):
         notes = [note("标题 [x]"), note("unrelated", "🙂正文\n[X]"), note("X")]
         self.assertEqual(list(filter(None, search_notes(notes, "[X]"))),
@@ -130,6 +149,64 @@ class PickerTests(unittest.TestCase):
         self.assertIsNone(d.show())
         self.assertEqual(d.query_text, "目标 B")
         self.assertFalse(d.winfo_exists())
+
+    def test_pin_search_drag_and_cancel(self):
+        d = self.make_dialog(scale=1.5)
+        d.deiconify()
+        self.root.update()
+        c, h = d.listing, d.row_height
+        def pin(row):
+            c.event_generate("<Button-1>", x=c.winfo_width()-d.px(45), y=h*row+h//2)
+            c.event_generate("<ButtonRelease-1>", x=c.winfo_width()-d.px(45), y=h*row+h//2)
+        def drag(start, end):
+            c.event_generate("<Button-1>", x=d.px(20), y=h*start+h//2)
+            c.event_generate("<B1-Motion>", x=d.px(20), y=h*end+h//2)
+            c.event_generate("<ButtonRelease-1>", x=d.px(20), y=h*end+h//2)
+        d.query.set("目标")
+        while d.job is not None:
+            self.root.update()
+        drag(1, 0)
+        self.assertIs(d.notes, self.notes)
+        pin(1)
+        while d.job is not None:
+            self.root.update()
+        self.assertEqual(d.notes[0]["title"], "目标 B")
+        self.assertEqual(d.matches[0][0], 0)
+        self.assertTrue(d.notes[0]["pinned"])
+        d.clear.invoke()
+        self.assertEqual(d.first, 0)
+        pin(2)
+        drag(1, 0)
+        self.assertEqual(d.notes[0]["title"], "目标 B")
+        before = d.notes
+        drag(0, 4)
+        self.assertIs(d.notes, before)
+        drag(4, 2)
+        self.assertIs(d.notes[2], before[4])
+        pin(0)
+        self.assertEqual(d.notes[1]["title"], "目标 B")
+        self.assertFalse(d.notes[1]["pinned"])
+        self.assertIs(d.notes[d.current], self.notes[991])
+        c.event_generate("<Button-1>", x=20, y=h+8)
+        c.event_generate("<B1-Motion>", x=20, y=h*d.rows-5)
+        self.assertIsNotNone(d.scroll_job)
+        before = d.notes
+        d._escape(None)
+        self.assertIsNone(d.scroll_job)
+        self.assertIs(d.notes, before)
+        self.assertIsNone(d.result)
+        d.destroy()
+
+    def test_io_error_does_not_change_order(self):
+        d = self.make_dialog()
+        def fail(notes, current):
+            raise OSError()
+        d.save_order = fail
+        d._pin()
+        self.assertIs(d.notes, self.notes)
+        self.assertEqual(d.current, 991)
+        self.assertIn("未保存", d.footer.cget("text"))
+        d.destroy()
 
 
 if __name__ == "__main__":

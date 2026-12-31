@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace IslandNote
 {
@@ -97,6 +99,72 @@ namespace IslandNote
                 "open original index and save selection");
         }
 
+        static FrameworkElement RowAction(DependencyObject parent, string tag)
+        {
+            var element = parent as FrameworkElement;
+            if (element != null && Equals(element.Tag, tag)) return element;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = RowAction(VisualTreeHelper.GetChild(parent, i), tag);
+                if (child != null) return child;
+            }
+            return null;
+        }
+
+        void CheckOrdering(string folder)
+        {
+            Note a = book.Notes[0], b = book.Notes[1], current = Current;
+            Edit(false);
+            editor.Text = b.Body;
+            editor.Select(0, 1);
+            string currentBody = current.Body, currentTitle = current.Title, otherBody = b.Body, otherTitle = b.Title;
+            b.Offset = 47;
+            ShowList();
+            Func<int, string, FrameworkElement> action = delegate(int index, string tag) {
+                matches.ScrollIntoView(matches.Items[index]);
+                Pump(60);
+                return RowAction(matches.ItemContainerGenerator.ContainerFromIndex(index), tag);
+            };
+            Action<int> pin = i => action(i, "Pin").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Action<int> grip = i => action(i, "Grip").RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0,
+                MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            Action<int> drop = delegate(int i) {
+                var item = (ListBoxItem)matches.ItemContainerGenerator.ContainerFromIndex(i);
+                DropAt(item.TranslatePoint(new Point(20, item.ActualHeight / 2), matches));
+            };
+            query.Text = "纪要";
+            grip(0);
+            Expect(reordering == null && LabelFor("ListHint").Text.Contains("清空搜索"), "filtered list disables sorting");
+            pin(0);
+            Expect(searching && query.Text == "纪要" && b.Pinned && book.Notes[0] == b, "pin filtered match by original index");
+            query.Clear();
+            pin(2);
+            Expect(Current == current && current.Pinned && book.Selected == 0 && book.Notes[1] == b, "new pin comes first");
+            grip(0);
+            Expect(reordering != null && library.IsMouseCaptured, "drag handle captures");
+            drop(1);
+            Expect(book.Notes[0] == b && book.Selected == 1 && Current == current, "move within pinned group");
+            grip(1);
+            drop(2);
+            Expect(book.Notes[2] == a && book.Selected == 1 && !library.IsMouseCaptured, "cross-group move rejected");
+            CloseList();
+            ShowList();
+            Expect(matches.SelectedIndex == 0 && Current == current && book.Selected == 1, "list starts at first pin without switching notes");
+            pin(0);
+            Expect(!b.Pinned && book.Notes[1] == b && book.Notes[2] == a && book.Selected == 0, "unpinned note heads ordinary group");
+            grip(2);
+            drop(1);
+            Expect(book.Notes[1] == a && book.Notes[2] == b && Current == current, "ordinary drag preserves current identity");
+            var saved = new Storage(folder).Load();
+            Expect(saved.Selected == 0 && saved.Notes[0].Pinned && saved.Notes[1].Body == a.Body &&
+                saved.Notes[2].Title == b.Title, "order and selection saved immediately");
+            Expect(saved.Notes.Count == 3 && saved.Notes[0].Body == currentBody && saved.Notes[0].Title == currentTitle &&
+                saved.Notes[2].Body == otherBody && saved.Notes[2].Title == otherTitle && saved.Notes[2].Offset == 47 &&
+                !saved.Notes[2].Pinned, "reorder preserves duplicate text, titles, offset and unpin");
+            CloseList();
+            Expect(editing && editor.SelectionLength == 1 && editor.Text == current.Body, "sorting preserves live editor");
+        }
+
         internal static void CheckFeatures(Stream layout)
         {
             CheckFullscreenGeometry();
@@ -146,6 +214,7 @@ namespace IslandNote
                 Pump(300);
                 Expect(w.expanded && w.IsVisible && !w.shrinking && w.hit.Width == w.Width, "reopen interrupts shrink");
                 w.CheckCaptureAndSearch(folder);
+                w.CheckOrdering(folder);
             }
             finally
             {

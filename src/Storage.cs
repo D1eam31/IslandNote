@@ -13,6 +13,7 @@ namespace IslandNote
         [DataMember] public string Title = "";
         [DataMember(IsRequired = true)] public string Body = "";
         [DataMember] public double Offset;
+        [DataMember(EmitDefaultValue = false)] public bool Pinned;
     }
 
     [DataContract]
@@ -21,6 +22,41 @@ namespace IslandNote
         [DataMember(IsRequired = true)] public List<Note> Notes = new List<Note> { new Note() };
         [DataMember] public int Selected;
         [DataMember] public double Position = 0.5;
+
+        // The list itself is the persisted order. Never identify a note by its text.
+        private void Relocate(int from, int to)
+        {
+            Note current = Notes[Selected], moved = Notes[from];
+            Notes.RemoveAt(from);
+            Notes.Insert(to, moved);
+            Selected = Notes.IndexOf(current);
+        }
+
+        internal void TogglePin(int index)
+        {
+            Note note = Notes[index];
+            int target = note.Pinned ? Notes.FindLastIndex(n => n.Pinned) : 0;
+            note.Pinned = !note.Pinned;
+            Relocate(index, target);
+        }
+
+        internal bool MoveWithinGroup(int from, int to)
+        {
+            if (from == to || Notes[from].Pinned != Notes[to].Pinned) return false;
+            Relocate(from, to);
+            return true;
+        }
+
+        internal void GroupPins()
+        {
+            int firstOrdinary = Notes.FindIndex(n => !n.Pinned);
+            if (firstOrdinary < 0 || Notes.FindIndex(firstOrdinary, n => n.Pinned) < 0) return;
+            Note selected = Notes[Selected];
+            var ordered = Notes.FindAll(n => n.Pinned);
+            ordered.AddRange(Notes.FindAll(n => !n.Pinned));
+            Notes = ordered;
+            Selected = Notes.IndexOf(selected);
+        }
 
         [OnDeserializing]
         private void SetDefaults(StreamingContext context)
@@ -90,6 +126,7 @@ namespace IslandNote
                 catch (SerializationException e) { throw new InvalidDataException("无法解析便签文件：" + file, e); }
                 catch (XmlException e) { throw new InvalidDataException("无法解析便签文件：" + file, e); }
                 Normalize(book);
+                book.GroupPins();
                 return book;
             }
         }

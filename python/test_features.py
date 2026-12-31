@@ -87,6 +87,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(island.notes, saved)
         self.assertEqual(app["load"](self.path), (saved, selected))
 
+    def test_reorder_preserves_editor_and_persists_on_close(self):
+        island = self.island
+        for text in ("one", "two", "three", "four"):
+            self.root.clipboard_get.return_value = text
+            island.quick_capture()
+        self.expand()
+        island.edit()
+        island.body.insert("end", " draft")
+        browser = app["NoteBrowser"]
+        def arrange(dialog):
+            dialog.selected = 1
+            dialog._pin()
+            dialog.selected = 3
+            dialog._nudge(-1)
+            dialog.destroy()
+        with patch.object(browser, "show", arrange):
+            island.browse()
+        self.assertTrue(island.editing)
+        self.assertEqual(island.body.get("1.0", "end-1c"), "four draft")
+        self.assertEqual(island.index.cget("text"), "3 / 4")
+        saved, selected = app["load"](self.path)
+        self.assertEqual(selected, 2)
+        self.assertEqual([item["body"] for item in saved], ["two", "one", "four draft", "three"])
+        self.assertTrue(saved[0]["pinned"])
+        version = island.save_version(force=True)
+        island.quick_capture()
+        self.assertEqual(app["backup"].restore(self.path, island.history, version), (saved, selected))
+        self.assertEqual(app["load"](self.path), (saved, selected))
+
     def test_search_scroll_and_highlight(self):
         island = self.island
         self.root.clipboard_get.return_value = "line\n"*150 + "Last Match"

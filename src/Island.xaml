@@ -199,7 +199,7 @@
                 <Setter Property="Template">
                   <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                      <Border x:Name="Row" CornerRadius="11" Padding="11,8" Margin="0,2,3,2" BorderThickness="1"
+                      <Border x:Name="Row" CornerRadius="11" Padding="5,0" Margin="0,2,3,2" BorderThickness="1"
                               BorderBrush="#12FFFFFF" Background="#0AFFFFFF">
                         <ContentPresenter/>
                       </Border>
@@ -219,18 +219,46 @@
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel>
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="{Binding Number}" FontSize="12" Foreground="{StaticResource Mint}" Margin="8,0,0,0"/>
-                    <TextBlock Text="{Binding Title}" Foreground="#F3F7FA" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
-                  </DockPanel>
-                  <TextBlock Text="{Binding Preview}" Foreground="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
-                </StackPanel>
+                <DockPanel>
+                  <Grid Name="Grip" Tag="Grip" Width="24" Background="Transparent" Cursor="SizeNS" ToolTip="拖动调整组内顺序">
+                    <Path IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Fill="{StaticResource Sub}"
+                          Data="M0,0h2v2h-2Z M5,0h2v2h-2Z M0,5h2v2h-2Z M5,5h2v2h-2Z M0,10h2v2h-2Z M5,10h2v2h-2Z"/>
+                  </Grid>
+                  <Button DockPanel.Dock="Right" Name="RowPin" Tag="Pin" Margin="6,0,0,0"
+                          Content="置顶" ToolTip="置顶这条便签" Padding="7,0" FontSize="12" Focusable="False"/>
+                  <Button Tag="Open" Height="Auto" Padding="4,8" Focusable="False">
+                    <Button.Template>
+                      <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+                      </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel>
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Number}" FontSize="12" Foreground="{StaticResource Mint}" Margin="6,0,0,0"/>
+                        <TextBlock Text="{Binding Title}" Foreground="#F3F7FA" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
+                      </DockPanel>
+                      <TextBlock Text="{Binding Preview}" Foreground="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                    </StackPanel>
+                  </Button>
+                </DockPanel>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding Pinned}" Value="True">
+                    <Setter TargetName="RowPin" Property="Content" Value="已置顶"/>
+                    <Setter TargetName="RowPin" Property="ToolTip" Value="取消置顶"/>
+                    <Setter TargetName="RowPin" Property="Background" Value="#275DDBAC"/>
+                    <Setter TargetName="RowPin" Property="Foreground" Value="{StaticResource Mint}"/>
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding Filtered}" Value="True">
+                    <Setter TargetName="Grip" Property="Cursor" Value="No"/>
+                    <Setter TargetName="Grip" Property="Opacity" Value=".35"/>
+                    <Setter TargetName="Grip" Property="ToolTip" Value="清空搜索后可拖动排序"/>
+                  </DataTrigger>
+                </DataTemplate.Triggers>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
           <TextBlock Grid.Row="2" Name="NoMatches" Text="没有匹配的便签" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Sub}"/>
-          <TextBlock Grid.Row="3" Text="↑ ↓ 选择      Enter 打开      Esc 返回" FontSize="12" VerticalAlignment="Bottom" Foreground="{StaticResource Sub}"/>
+          <TextBlock Name="ListHint" Grid.Row="3" FontSize="12" VerticalAlignment="Bottom" Foreground="{StaticResource Sub}"/>
         </Grid>
       </Grid>
     </Border>

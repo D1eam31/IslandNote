@@ -25,8 +25,13 @@ def decode(raw):
         note["body"].encode("utf-8")
         offset = note.get("offset", 0)
         note["offset"] = offset if isinstance(offset, (int, float)) and 0 <= offset <= 1 else 0
+    notes = data["notes"]
     i = data.get("selected", 0)
-    return data["notes"], i if isinstance(i, int) and 0 <= i < len(data["notes"]) else 0
+    selected = notes[i if type(i) is int and 0 <= i < len(notes) else 0]
+    # Stable grouping also accepts older backups without the optional flag.
+    if any(note.get("pinned") is True for note in notes):
+        notes.sort(key=lambda note: note.get("pinned") is not True)
+    return notes, next(idx for idx, note in enumerate(notes) if note is selected)
 
 
 def write_atomic(path, raw):
