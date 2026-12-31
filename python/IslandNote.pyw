@@ -17,8 +17,10 @@ import webbrowser
 import winreg
 
 import backup
+import desktop
 from backdrop import Backdrop
 import display_settings as display
+from note_browser import NoteBrowser
 
 
 BG, FG, SUB = "#182232", "#f6faff", "#b7c7dc"
@@ -30,8 +32,8 @@ RUN_NAME = "IslandNote-Python"
 # Only side docks leave a visible, click-through marker while idle.
 EDGE_HEIGHT = 3
 TAB_WIDTH, TAB_HEIGHT, TAB_HIT = 4, 64, 6
-POLL_MS = 28
-OPEN_MS = 70
+POLL_MS = 22
+OPEN_MS, CLOSE_MS = 225, 165
 
 # The Tk transparent-color window is layered on Windows. The preview should
 # neither accept focus nor intercept a click intended for a browser tab below.
@@ -348,6 +350,11 @@ class Island:
         self.next_area_check = 0
         self.measure()
         self.drag = self.drag_target = None
+        self.intent = desktop.HoverIntent()
+        self.suppressed = False
+        self.next_fullscreen_check = self.hold_until = 0
+        self.capture_key = self.notice = self.notice_job = None
+        self.key_conflict = False
         self.phase = "hidden"
         self.wait_for_exit = False
         self.editing = self.pinned = self.busy = False
@@ -387,6 +394,7 @@ class Island:
         root.bind("<Control-n>", lambda e: self.new())
         root.bind("<Control-Tab>", lambda e: self.step(1))
         root.bind("<Control-comma>", lambda e: self.show_settings())
+        root.bind("<Control-f>", self.browse)
         root.bind("<Escape>", self.escape)
         root.bind("<Alt-F4>", lambda e: self.close())
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -397,8 +405,10 @@ class Island:
 
     def stop_jobs(self, event):
         if event.widget is self.root:
+            if self.capture_key:
+                self.capture_key.close()
             self.backdrop.disable()
-            for job in ("pointer_job", "backup_job", "hover_job", "leave_job",
+            for job in ("pointer_job", "backup_job", "hover_job", "leave_job", "notice_job",
                         "anim_job", "save_job", "toast_job", "foreground_job", "prepare_job"):
                 self.cancel(job)
 
@@ -577,6 +587,7 @@ class Island:
     def show_settings(self):
         if not self.open or self.busy or self.drag:
             return
+        self.settle_opening()
         self.busy = True
         self.cancel("leave_job")
         self.cancel("anim_job")
@@ -613,13 +624,22 @@ class Island:
         self.progress = progress
         self.reflection_x = None
         if progress < 1 or not self.open:
-            self.root.attributes("-alpha", 1 - progress * self.display.transparency / 100)
-        w, h = (round(a + (b - a) * progress) for a, b in zip(self.small, (self.width, self.height)))
+            self.root.attributes("-alpha", 1 - min(progress, 1) * self.display.transparency / 100)
+        left, top, right, bottom = self.area
+        w, h = (min(limit, b+self.px(14), round(a + (b-a)*progress))
+                for a, b, limit in zip(self.small, (self.width, self.height), (right-left, bottom-top)))
         left, top = self.display.origin(self.area, (w, h))
         self.root.geometry(f"{w}x{h}+{left}+{top}")
         c = self.canvas
         c.delete("all")
         glass_shell(c, w, h, self.px)
+        if 0 < progress < 1:
+            # A reflected highlight follows the opening glass, from the docked side.
+            span = min(w*.28, self.px(88))
+            x = span + (w-2*span) * (1-progress if self.display.edge == "right" else progress)
+            y = h-self.px(3) if self.display.edge == "bottom" else self.px(2)
+            for fraction, color in ((.8, "#7392ae"), (.48, "#b0d9df"), (.19, "#f4ffff")):
+                c.create_line(x-span*fraction, y, x+span*fraction, y, fill=color, width=self.px(1))
         if not progress:
             p = self.px
             middle = h//2
@@ -657,21 +677,37 @@ class Island:
     def animate(self, opening):
         self.cancel("anim_job")
         start, initial, target = time.monotonic(), self.progress, int(opening)
+        duration = (OPEN_MS if opening else CLOSE_MS) if desktop.animations_enabled() else 0
         self.card.place_forget()
 
         def frame():
             self.anim_job = None
-            t = min(1.0, (time.monotonic() - start) * 1000 / OPEN_MS)
-            self.draw(target if t == 1 else initial + (target - initial) * (1 - (1-t)**3))
+            t = min(1.0, (time.monotonic()-start)*1000/duration) if duration else 1
+            eased = desktop.spring(t) if opening else t*t*(3-2*t)
+            self.draw(target if t == 1 else initial + (target-initial)*eased)
             if t < 1:
+                if opening and t >= .55 and not self.card.winfo_ismapped():
+                    # Reveal the content during the small settling motion.
+                    self.card.place(x=self.px(17), y=self.px(9), width=self.width-self.px(34),
+                                    height=self.height-self.px(18))
                 self.anim_job = self.root.after(14, frame)
             elif opening:
                 self.place_card()
                 self.root.after_idle(self.restore)
+                if self.key_conflict:
+                    self.toast("快捷键被占用 · 点「…」更换")
                 self.leave()
             else:
                 self.hide()
         frame()
+
+    def settle_opening(self):
+        # A visible header must respond even during the spring's last few frames.
+        if self.open and self.anim_job:
+            self.cancel("anim_job")
+            self.draw(1)
+            self.place_card()
+            self.restore()
 
     def cancel(self, attr):
         job = getattr(self, attr)
@@ -704,22 +740,65 @@ class Island:
         if updated != style:
             user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, updated)
 
+    def check_fullscreen(self, now, force=False):
+        if not force and now < self.next_fullscreen_check:
+            return self.suppressed
+        self.next_fullscreen_check = now + .18
+        screen, _ = self.screens.get(self.display.monitor, next(iter(self.screens.values())))
+        active = not (self.pinned or self.editing or self.busy or self.drag) and desktop.fullscreen(screen)
+        if active != self.suppressed:
+            self.suppressed = active
+            if active:
+                if self.notice:
+                    self.notice.withdraw()
+                self.cancel("anim_job")
+                if self.open:
+                    self.remember()
+                    self.flush()
+                self.show_foreground(False)
+                self.card.place_forget()
+                self.preview_style(True)
+                self.progress = 0
+                self.root.attributes("-alpha", 1)
+            self.wait_for_exit = self.at_edge()
+            self.hide()
+        return active
+
     def watch_pointer(self):
         # A leave event can be missed during a resize, popup or drag. Recheck
         # the actual pointer, including at the transparent corners of the pill.
         self.check_area()
+        now = time.monotonic()
+        paused = self.check_fullscreen(now)
+        if self.capture_key and self.capture_key.take():
+            self.quick_capture()
+        if paused:
+            self.pointer_job = self.root.after(70, self.watch_pointer)
+            return
         if self.phase == "hidden":
-            if not self.at_edge():
+            at_edge = self.at_edge()
+            pressed = at_edge and desktop.mouse_pressed()
+            if not at_edge:
                 self.wait_for_exit = False
-            elif not self.wait_for_exit:
+            elif pressed:
+                self.wait_for_exit = True
+            ready = self.intent.sample(self.root.winfo_pointerxy(), now, self.scale,
+                                       at_edge and not self.wait_for_exit)
+            if ready and not self.check_fullscreen(now, force=True):
+                if self.notice:
+                    self.notice.withdraw()
                 self.phase = "preview"
                 self.draw(0)
                 self.show_passive()
-                self.hover_job = self.root.after(self.display.dwell_ms, self.expand)
+                delay = self.display.dwell_ms - (time.monotonic()-self.intent.since)*1000
+                self.hover_job = self.root.after(max(1, math.ceil(delay)), self.expand)
                 if self.foreground is None and (self.display.transparency or self.display.blur):
                     self.prepare_job = self.root.after_idle(self.prepare_glass)
         elif self.phase in ("preview", "open"):
-            if self.inside():
+            if self.phase == "preview" and desktop.mouse_pressed():
+                self.wait_for_exit = True
+                self.hide()
+            elif self.inside():
                 self.reflect()
                 self.enter()
             else:
@@ -728,11 +807,12 @@ class Island:
 
     def hide(self):
         self.backdrop.hide()
+        self.intent.reset()
         self.cancel("prepare_job")
         self.cancel("hover_job")
         self.cancel("leave_job")
         self.phase = "hidden"
-        if not self.display.vertical:
+        if self.suppressed or not self.display.vertical:
             self.root.withdraw()
             return
         w, h = self.px(TAB_WIDTH), self.small[1]
@@ -746,7 +826,7 @@ class Island:
         self.cancel("leave_job")
 
     def leave(self, event=None):
-        if self.drag or self.inside():
+        if self.drag or self.inside() or time.monotonic() < self.hold_until:
             return
         if self.phase == "preview":
             self.hide()
@@ -759,9 +839,9 @@ class Island:
 
     def expand(self):
         self.hover_job = None
-        if self.phase != "preview":
+        if self.phase != "preview" or self.check_fullscreen(time.monotonic(), force=True):
             return
-        if not self.inside():
+        if not self.inside() or desktop.mouse_pressed():
             self.hide()
             return
         self.phase = "open"
@@ -785,14 +865,16 @@ class Island:
             self.remember()
         self.finish()
         self.phase = "closing"
+        self.hold_until = 0
         self.backdrop.hide()
         self.show_foreground(False)
         self.preview_style(True)
         self.animate(False)
 
     def begin_drag(self, event):
-        if not self.open or self.busy or self.anim_job:
+        if not self.open or self.busy:
             return
+        self.settle_opening()
         self.cancel("leave_job")
         self.screens = monitors(self.root)
         pointer = event.x_root, event.y_root
@@ -922,6 +1004,7 @@ class Island:
 
         button(top, "•••", self.menu, "right")
         button(top, "＋", self.new, "right")
+        button(top, "搜索", self.browse, "right")
         self.pin_button = button(top, "固定", self.pin, "right")
         self.handle = tk.Label(top, text="●", fg=ACCENT, bg=SHELL, font=self.font(11),
                                cursor="fleur", padx=p(6), pady=p(5))
@@ -951,6 +1034,7 @@ class Island:
                             padx=p(3), insertbackground=ACCENT, selectbackground=TINT,
                             highlightthickness=0, undo=True, maxundo=100, yscrollcommand=self.scrolled)
         self.body.tag_configure("link", foreground=ACCENT, underline=True)
+        self.body.tag_configure("found", background="#865b21", foreground="#fff1be")
         self.body.tag_bind("link", "<Enter>", lambda e: self.body.configure(cursor="hand2"))
         self.body.tag_bind("link", "<Leave>", lambda e: self.body.configure(cursor="xterm"))
         self.body.tag_bind("link", "<Button-1>", self.click_link)
@@ -970,6 +1054,8 @@ class Island:
         button(bottom, "‹", lambda: self.step(-1))
         self.index = tk.Label(bottom, font=self.font(12), bg=SHELL, fg=SUB)
         self.index.pack(side="left")
+        self.index.configure(cursor="hand2")
+        self.index.bind("<Button-1>", self.browse)
         button(bottom, "›", lambda: self.step(1))
         self.edit_button = button(bottom, " 编辑 ", lambda: self.finish() if self.editing else self.edit(),
                                   "right", True)
@@ -977,6 +1063,9 @@ class Island:
         self.status = tk.Label(bottom, fg=SUB, bg=SHELL, font=self.font(12), anchor="w")
         self.status.pack(side="left", fill="x", expand=True, padx=p(9))
         self.popup = tk.Menu(self.root, tearoff=False, font=self.font(13))
+        self.popup.add_command(label="便签列表与搜索…", accelerator="Ctrl+F",
+                               command=lambda: self.root.after_idle(self.browse))
+        self.popup.add_separator()
         self.popup.add_command(label="重命名", command=lambda: self.edit(True))
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
         self.popup.add_command(label="删除当前便签…", command=self.delete)
@@ -984,6 +1073,15 @@ class Island:
         self.popup.add_command(label="移到下一块显示器", command=self.next_screen)
         self.popup.add_command(label="显示设置…", accelerator="Ctrl+,",
                                command=lambda: self.root.after_idle(self.show_settings))
+        self.key_menu = tk.Menu(self.popup, tearoff=False, font=self.font(13))
+        self.key_choice = tk.StringVar(self.root, self.display.hotkey)
+        for key in (*desktop.CaptureKey.MODIFIERS, "off"):
+            self.key_menu.add_radiobutton(label="关闭" if key == "off" else key,
+                                          variable=self.key_choice, value=key,
+                                          command=lambda key=key: self.set_capture_key(key))
+        self.key_menu.add_separator()
+        self.key_menu.add_command(label="按快捷键收藏剪贴板文字", state="disabled")
+        self.popup.add_cascade(label="全局快捷键", menu=self.key_menu)
         self.popup.add_separator()
         self.popup.add_command(label="立即备份", command=self.manual_backup)
         self.popup.add_command(label="打开备份文件夹", command=self.open_history)
@@ -992,6 +1090,139 @@ class Island:
         self.startup = tk.BooleanVar(self.root)
         self.popup.add_checkbutton(label="开机启动", variable=self.startup, command=self.set_startup)
         self.popup.add_command(label="退出便签岛", command=lambda: self.root.after_idle(self.close))
+
+    def set_capture_key(self, name, startup=False):
+        old = self.capture_key
+        if old and old.registered and name == old.name:
+            return
+        candidate = None if name == "off" else desktop.CaptureKey(name)
+        if candidate and not candidate.registered:
+            self.key_choice.set(old.name if old else "")
+            self.key_conflict = not old
+            if not startup:
+                self.toast(f"{name} 已被占用")
+        else:
+            prefs = replace(self.display, hotkey=name)
+            if not startup:
+                try:
+                    prefs.save(self.settings_path)
+                except OSError:
+                    if candidate:
+                        candidate.close()
+                    self.key_choice.set(old.name if old else self.display.hotkey)
+                    self.toast("快捷键未保存")
+                    return
+            if old:
+                old.close()
+            self.capture_key, self.display = candidate, prefs
+            self.key_choice.set(name)
+            self.key_conflict = False
+            if not startup:
+                self.toast(f"按 {name} 收藏" if candidate else "已关闭全局快捷键")
+        self.key_menu.entryconfigure("end", label=(f"{name} 已被占用，请更换或重试"
+                                     if self.key_conflict else "按快捷键收藏剪贴板文字"))
+
+    def notify_capture(self, message):
+        if self.suppressed:
+            return
+        if self.open and not self.busy:
+            self.toast(message)
+            return
+        self.cancel("notice_job")
+        if not self.notice:
+            self.notice = tk.Toplevel(self.root, bg=SHELL)
+            self.notice.withdraw()
+            self.notice.overrideredirect(True)
+            self.notice.attributes("-topmost", True, "-alpha", .96)
+            self.notice_label = tk.Label(self.notice, font=self.font(13, True), bg=SHELL,
+                                         fg=ACCENT, padx=self.px(16), pady=self.px(10))
+            self.notice_label.pack()
+            self.notice.update_idletasks()
+            self.notice_hwnd = user32.GetAncestor(self.notice.winfo_id(), 2)
+            style = user32.GetWindowLongW(self.notice_hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(self.notice_hwnd, GWL_EXSTYLE, style | PREVIEW_FLAGS)
+        self.notice_label.configure(text=message)
+        self.notice.update_idletasks()
+        w, h = self.notice.winfo_reqwidth(), self.notice.winfo_reqheight()
+        gap = self.px(16)
+        x, y = self.display.origin(self.area, (w+2*gap, h+2*gap))
+        self.notice.geometry(f"{w}x{h}+{x+gap}+{y+gap}")
+        self.notice.update_idletasks()
+        user32.ShowWindow(self.notice_hwnd, SW_SHOWNOACTIVATE)
+        self.notice_job = self.root.after(1450, self.notice.withdraw)
+
+    def quick_capture(self):
+        if self.busy or self.drag:
+            self.notify_capture("请关闭弹窗或结束拖动后再收藏")
+            return
+        try:
+            text = self.root.clipboard_get().replace("\r\n", "\n")
+        except tk.TclError:
+            text = ""
+        if not text.strip():
+            self.notify_capture("剪贴板里没有文字")
+            return
+        self.remember()
+        self.snapshot()
+        # Preserve the active editor, selection and undo history. Commit a
+        # separate document first so a failed save cannot publish a phantom row.
+        keep = self.open or self.editing
+        first = not self.path.exists()
+        item = dict(blank(), body=text)
+        notes = [item] if not keep and first and self.notes == [blank()] else [*self.notes, item]
+        selected = self.i if keep else len(notes)-1
+        try:
+            save(self.path, notes, selected)
+        except (OSError, ValueError):
+            self.notify_capture("收藏失败，请检查保存目录")
+            return
+        self.cancel("save_job")
+        self.notes, self.i = notes, selected
+        self.dirty = self.error = False
+        if keep:
+            self.index.configure(text=f"{self.i+1} / {len(notes)}")
+        else:
+            self.read()
+            if self.phase == "preview":
+                self.draw(0)
+        if first:
+            self.save_version()
+        self.notify_capture(f"已收藏第 {len(notes)} 条便签")
+
+    def browse(self, event=None):
+        if self.busy or self.drag or not self.open:
+            return "break"
+        self.settle_opening()
+        self.busy = True
+        self.cancel("leave_job")
+        try:
+            self.remember()
+            self.flush()
+            if self.error:
+                return "break"
+            browser = NoteBrowser(self.root, self.notes, self.i, self.px, self.font, self.area)
+            index = browser.show()
+            if index is None:
+                if self.editing:
+                    self.body.focus_set()
+                return "break"
+            self.i = index
+            self.read()
+            self.changed()
+            self.root.update_idletasks()
+            if browser.query_text:
+                match = re.search(re.escape(browser.query_text), self.note["body"], re.IGNORECASE)
+                if match:
+                    start = f"1.0+{match.start()}c"
+                    self.body.tag_add("found", start, f"1.0+{match.end()}c")
+                    self.body.see(start)
+                    self.refresh_foreground()
+            self.hold_until = time.monotonic() + 1.5
+            self.body.focus_set()
+        finally:
+            self.busy = False
+            self.leave()
+        return "break"
 
     def set_startup(self):
         try:
@@ -1075,6 +1306,7 @@ class Island:
             self.body.grid(row=0, column=0, sticky="nsew")
             self.body.configure(state="normal")
             self.body.tag_remove("link", "1.0", "end")
+            self.body.tag_remove("found", "1.0", "end")
             self.body.mark_set("insert", "end-1c")
             self.edit_button.configure(text=" 完成 ")
             self.update_status()
@@ -1268,7 +1500,12 @@ def main(home=None):
             if not check_data(path, history):
                 return
             island = Island(root, path, history)
-            root.mainloop()
+            island.set_capture_key(island.display.hotkey, startup=True)
+            try:
+                root.mainloop()
+            finally:
+                if island.capture_key:
+                    island.capture_key.close()
     except (OSError, ValueError, tk.TclError) as exc:
         messagebox.showerror("便签岛", f"无法打开便签。原有数据保留在 {folder}\n{exc}")
 

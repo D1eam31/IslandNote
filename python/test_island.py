@@ -49,7 +49,7 @@ class NoteTests(unittest.TestCase):
             pump(95)
             self.assertFalse(root.winfo_ismapped())
             cursor[:] = [center, 0]
-            pump(105)
+            pump(145)
             self.assertEqual(island.phase, "preview")
             self.assertTrue(root.winfo_ismapped())
             self.assertEqual(flags(), app["PREVIEW_FLAGS"])
@@ -61,7 +61,8 @@ class NoteTests(unittest.TestCase):
             self.assertIsNone(island.hover_job)
             cursor[1] = 1
             start = time.monotonic()
-            pump(100)
+            while island.phase == "hidden" and time.monotonic() - start < .20:
+                pump(10)
             cursor[1] = island.small[1] // 2
             pump(145)
             self.assertEqual(island.phase, "preview")
@@ -70,7 +71,7 @@ class NoteTests(unittest.TestCase):
             elapsed = time.monotonic() - start
             self.assertTrue(island.open and island.card.winfo_ismapped())
             self.assertGreaterEqual(elapsed, .30)
-            self.assertLess(elapsed, .59)  # allow for scheduling on busy CI machines
+            self.assertLess(elapsed, .4 + app["OPEN_MS"]/1000 + .15)
             self.assertEqual(flags(), 0)
             self.assertNotEqual(app["user32"].GetForegroundWindow(), island.hwnd)
             cursor[1] = island.height + 20
@@ -85,7 +86,7 @@ class NoteTests(unittest.TestCase):
             cursor[1] = 100
             pump(90)
             cursor[1] = 0
-            pump(570)
+            pump(740)
             self.assertTrue(island.open)
             cursor[1] = island.height + 20
             island.busy = True
@@ -178,7 +179,7 @@ class NoteTests(unittest.TestCase):
             root.geometry = lambda size: original(size.split("+", 1)[0] + "+5000+5000")
             island.inside = lambda: True
             island.at_edge = lambda: True
-            pump(570)
+            pump(740)
             island.at_edge = lambda: False
             self.assertTrue(island.open)
             self.assertTrue(island.card.winfo_ismapped())
@@ -231,6 +232,7 @@ class NoteTests(unittest.TestCase):
                 self.assertEqual(len(island.notes), 2)
                 self.assertEqual(path.read_bytes(), first.read_bytes())
                 self.assertEqual(len(load(versions(island.history)[0])[0]), 1)
+            root.update_idletasks()
 
 
 if __name__ == "__main__":

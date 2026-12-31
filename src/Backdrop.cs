@@ -35,7 +35,7 @@ namespace IslandNote
         void SyncBackdrop()
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            if (!expanded || !glass.IsVisible || hwnd == IntPtr.Zero || PresentationSource.FromVisual(glass) == null || preferences.Blur == 0 ||
+            if ((!expanded && !shrinking) || !glass.IsVisible || hwnd == IntPtr.Zero || PresentationSource.FromVisual(glass) == null || preferences.Blur == 0 ||
                 glass.ActualWidth < 2 || glass.ActualHeight < 2 || SystemParameters.HighContrast)
                 backdrop.Hide();
             else

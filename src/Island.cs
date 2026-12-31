@@ -69,6 +69,7 @@ namespace IslandNote
             Btn("Prev").Click += delegate { Step(-1); };
             Btn("Index").Click += delegate { ShowList(); };
             Btn("More").Click += delegate { ShowTools(); };
+            SetupSearch();
             LabelFor("TitleView").MouseLeftButtonUp += delegate { Edit(true); };
             PreviewKeyDown += Shortcuts;
             saveTimer.Tick += delegate { Flush(); };
@@ -221,6 +222,7 @@ namespace IslandNote
 
         void NewNote()
         {
+            if (searching) CloseList();
             book.Notes.Add(new Note { Title = "便签 " + (book.Notes.Count + 1) });
             SelectNote(book.Notes.Count - 1);
             Edit(false);
@@ -255,7 +257,7 @@ namespace IslandNote
         void PasteNote()
         {
             string text;
-            try { text = Clipboard.GetText(TextDataFormat.UnicodeText); }
+            try { text = clipboardText(); }
             catch (Exception) { Toast("暂时无法读取剪贴板"); return; }
             if (String.IsNullOrWhiteSpace(text)) { Toast("请先复制文字"); return; }
             if (Current.Body.Length > 0) {
@@ -313,6 +315,7 @@ namespace IslandNote
 
         void Shortcuts(object sender, KeyEventArgs e)
         {
+            if (searching) { SearchKeys(e); return; }
             if (e.Key == Key.Escape) {
                 if (dragging) Get<FrameworkElement>("Handle").ReleaseMouseCapture();
                 else if (editing) Finish();
@@ -324,11 +327,12 @@ namespace IslandNote
             switch (e.Key)
             {
                 case Key.Enter: Finish(); break;
+                case Key.F: ShowList(); break;
                 case Key.E: if (!editing) Edit(false); break;
                 case Key.N: NewNote(); break;
                 case Key.S: Flush(); break;
                 case Key.Tab: Step((Keyboard.Modifiers & ModifierKeys.Shift) == 0 ? 1 : -1); break;
-                case Key.V: if (editing) return; PasteNote(); break;
+                case Key.V: if (editing || Keyboard.Modifiers != ModifierKeys.Control) return; PasteNote(); break;
                 default: return;
             }
             e.Handled = true;

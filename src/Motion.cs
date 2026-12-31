@@ -14,6 +14,10 @@ namespace IslandNote
         const double SmallWidth = 166, SmallHeight = 38, EdgeHeight = 3;
         const double HintWidth = 4, HintHeight = 64, SideTrigger = 6;
         readonly DispatcherTimer pointer = Timer(32), hover = Timer(400), leave = Timer(300);
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        Point lastPoint;
+        long sampledAt = -1, settleUntil;
+        bool shrinking;
         sealed class DisplayTarget
         {
             internal readonly string Name;
@@ -122,24 +126,39 @@ namespace IslandNote
         void RestAtEdge()
         {
             hover.Stop();
+            if (shrinking) ResizeIsland(false, false);
             hit.Visibility = Visibility.Collapsed;
-            sideHint.Visibility = ShowIf(preferences.OnSide);
-            if (!preferences.OnSide) { Hide(); return; }
+            sideHint.Visibility = ShowIf(preferences.OnSide && !suppressed);
+            if (!preferences.OnSide || suppressed) { Hide(); return; }
             PassThrough(true);
             if (!IsVisible) Show();
         }
 
+        // Only fast arrivals need a pause. The configured dwell still begins at preview.
+        bool Settled(Point point, long now)
+        {
+            long elapsed = now - sampledAt;
+            if (sampledAt >= 0 && elapsed > 0 && elapsed < 200 &&
+                (point - lastPoint).Length > Math.Max(10, elapsed * 1.05))
+                settleUntil = now + 105;
+            sampledAt = now;
+            lastPoint = point;
+            return now >= settleUntil;
+        }
+
         void FollowPointer()
         {
+            if (AvoidFullscreen(false) || shrinking) return;
             if (expanded) { ScheduleClose(); return; }
             Point point = cursorPosition();
+            bool steady = Settled(point, clock.ElapsedMilliseconds);
             if (hover.IsEnabled)
             {
-                if (!OverCapsule(point, false)) RestAtEdge();
+                if (!steady || !OverCapsule(point, false)) RestAtEdge();
                 return;
             }
             if (!OverCapsule(point, true)) { waitForExit = false; return; }
-            if (waitForExit) return;
+            if (waitForExit || !steady || AvoidFullscreen(true)) return;
             PassThrough(true);
             sideHint.Visibility = Visibility.Collapsed;
             hit.Visibility = Visibility.Visible;
@@ -150,13 +169,14 @@ namespace IslandNote
         void StartHidden(object sender, RoutedEventArgs e)
         {
             Loaded -= StartHidden;
-            if (!expanded) RestAtEdge();
+            if (!expanded && !AvoidFullscreen(true)) RestAtEdge();
             pointer.Start();
         }
 
         void SetupMotion()
         {
             preferences = store.LoadSettings(book.Position);
+            fullscreen = ForegroundFullscreen;
             sideHint = Get<FrameworkElement>("SideHint");
             hit.RenderTransform = anchor;
             hit.SizeChanged += delegate { AlignCapsule(); };
@@ -169,7 +189,8 @@ namespace IslandNote
             pointer.Tick += delegate { FollowPointer(); };
             hover.Tick += delegate {
                 hover.Stop();
-                if (OverCapsule(cursorPosition(), false)) Expand();
+                Point point = cursorPosition();
+                if (OverCapsule(point, false) && Settled(point, clock.ElapsedMilliseconds) && !AvoidFullscreen(true)) Expand();
                 else RestAtEdge();
             };
             leave.Tick += delegate {
@@ -275,6 +296,8 @@ namespace IslandNote
 
         void PositionWindow()
         {
+            sampledAt = -1;
+            nextCheck = settleUntil = 0;
             Rect area = CurrentDisplay().Area;
             hover.Interval = TimeSpan.FromMilliseconds(preferences.HoverMs);
             leave.Interval = TimeSpan.FromMilliseconds(preferences.LeaveMs);
@@ -304,8 +327,7 @@ namespace IslandNote
 
         bool ShouldClose()
         {
-            return expanded && !pinned && !modal && !menuOpen && !dragging &&
-                Mouse.Captured == null && !new Rect(0, 0, Width, Height).Contains(cursorPosition());
+            return expanded && !ProtectedInteraction && !new Rect(0, 0, Width, Height).Contains(cursorPosition());
         }
 
         void ScheduleClose()
@@ -324,35 +346,48 @@ namespace IslandNote
             if (value) leave.Stop(); else ScheduleClose();
         }
 
-        static void Animate(FrameworkElement item, DependencyProperty property, double target, int ms)
+        static void Animate(FrameworkElement item, DependencyProperty property, double target, int ms, EventHandler completed)
         {
             double from = (double)item.GetValue(property);
             item.BeginAnimation(property, null);
             item.SetValue(property, target);
-            if (ms <= 0 || from == target) return;
-            item.BeginAnimation(property, new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(ms)) {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop
-            });
+            if (ms <= 0) return;
+            var curve = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+            curve.KeyFrames.Add(new LinearDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            // A small rebound inside the window bounds keeps the glass rim unclipped.
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            curve.KeyFrames.Add(new EasingDoubleKeyFrame(target, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms * .70)), ease));
+            curve.KeyFrames.Add(new EasingDoubleKeyFrame(target + (from - target) * .018,
+                KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms * .85)), ease));
+            curve.KeyFrames.Add(new EasingDoubleKeyFrame(target, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), ease));
+            if (completed != null) curve.Completed += completed;
+            item.BeginAnimation(property, curve);
         }
 
         void ResizeIsland(bool open, bool animate)
         {
-            int ms = animate && SystemParameters.ClientAreaAnimation ? 120 : 0;
+            int ms = animate && SystemParameters.ClientAreaAnimation ? (open ? 220 : 170) : 0;
+            shrinking = !open && ms > 0;
             Rect compact = Capsule(false);
-            Animate(hit, WidthProperty, open ? Width : compact.Width, ms);
-            Animate(hit, HeightProperty, open ? Height : compact.Height, ms);
+            Animate(hit, WidthProperty, open ? Width : compact.Width, ms, null);
+            Animate(hit, HeightProperty, open ? Height : compact.Height, ms, delegate {
+                if (!open && shrinking) { shrinking = false; RestAtEdge(); }
+            });
             mini.Visibility = ShowIf(!open);
-            panel.Visibility = ShowIf(open);
+            panel.Visibility = ShowIf(open && !searching);
             FrameworkElement showing = open ? panel : mini;
-            showing.Opacity = 0;
-            Animate(showing, OpacityProperty, 1, ms);
+            showing.BeginAnimation(OpacityProperty, null);
+            showing.Opacity = 1;
+            if (ms > 0) showing.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ms * .72)) { FillBehavior = FillBehavior.Stop });
         }
 
         void Expand()
         {
             hover.Stop();
             if (expanded) return;
+            suppressed = false;
+            nextCheck = 0;
             expanded = true;
             PassThrough(false);
             sideHint.Visibility = Visibility.Collapsed;
@@ -364,17 +399,18 @@ namespace IslandNote
             ScheduleClose();
         }
 
-        void Collapse()
+        void Collapse(bool animate = true)
         {
-            if (pinned || !expanded || modal || menuOpen) return;
+            if (pinned || !expanded || modal || menuOpen || searching) return;
             leave.Stop();
             expanded = false;
             Finish();
             Flush();
             waitForExit = OverCapsule(cursorPosition(), true);
-            Hide();
-            ResizeIsland(false, false);
-            RestAtEdge();
+            PassThrough(true);
+            ResizeIsland(false, animate);
+            SyncBackdrop();
+            if (!shrinking) RestAtEdge();
         }
 
         public void Reveal()

@@ -112,7 +112,7 @@ class DockingTests(unittest.TestCase):
         self.assertEqual(display.load(island.settings_path, island.size_limits()), island.display)
         self.assertEqual(self.origin, island.display.origin(self.area, (island.width, island.height)))
         self.cursor = (0, 0)
-        self.pump(260)
+        self.pump(340)
         self.assertEqual(island.phase, "hidden")
         if island.display.transparency:
             self.assertFalse(island.foreground.winfo_ismapped())
@@ -136,7 +136,7 @@ class DockingTests(unittest.TestCase):
         self.cursor = x, self.origin[1] - 1
         self.assertFalse(island.at_edge())
         self.cursor = x, y
-        self.pump(85)
+        self.pump(138)
         self.assertEqual(island.phase, "preview")
         self.assertFalse(island.backdrop.visible)
         self.cursor = (0, 0)
@@ -147,7 +147,7 @@ class DockingTests(unittest.TestCase):
         # instead of assuming they are ready in a single fixed time slice.
         for _ in range(40):
             self.pump(20)
-            if island.card.winfo_ismapped():
+            if island.card.winfo_ismapped() and island.anim_job is None:
                 break
         self.assertTrue(island.open and island.card.winfo_ismapped())
         if island.backdrop.visible:
@@ -163,7 +163,7 @@ class DockingTests(unittest.TestCase):
         left, top, right, bottom = self.area
         center = (left+right)//2
         self.cursor = center, top
-        self.pump(410)
+        self.pump(540)
         island = self.island
         self.assertTrue(island.open)
         self.drag(island.handle, (left, (top+bottom)//2), "left")
@@ -176,7 +176,7 @@ class DockingTests(unittest.TestCase):
         self.cursor = x + island.small[0]//2, bottom
         self.assertFalse(island.at_edge())
         self.cursor = self.cursor[0], bottom-1
-        self.pump(410)
+        self.pump(540)
         self.assertTrue(island.open)
         self.assertEqual(self.origin[1] + self.root.winfo_height(), bottom)
 
@@ -197,7 +197,7 @@ class DockingTests(unittest.TestCase):
         self.screens["portrait"] = ((-1400, -220, -520, 1280), portrait)
         self.start("top", transparency=38)
         self.cursor = (main[0]+main[2])//2, main[1]
-        self.pump(440)
+        self.pump(540)
         island = self.island
         self.area = portrait
         self.drag(island.handle, (-1398, 510), "left")
@@ -230,7 +230,7 @@ class DockingTests(unittest.TestCase):
         self.assertEqual(island.area, work)
         x, y = settings.origin(work, island.small)
         self.cursor = x+5, work[3]-1
-        self.pump(370)
+        self.pump(440)
         self.assertTrue(island.open)
         self.assertEqual(self.origin, settings.origin(work, (island.width, island.height)))
         self.assertEqual(self.origin[1]+island.height, work[3])

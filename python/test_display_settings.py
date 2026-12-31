@@ -43,7 +43,7 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(display.load(path, bounds), prefs)
             self.assertEqual(set(json.loads(path.read_text())), {
                 "position", "width", "height", "dwell_ms", "font_size", "line_gap",
-                "transparency", "leave_ms", "edge", "monitor", "blur"})
+                "transparency", "leave_ms", "edge", "monitor", "blur", "hotkey"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):
@@ -80,7 +80,7 @@ class PreferencesTests(unittest.TestCase):
                 if errors:
                     raise errors[0]
 
-            pump(410)
+            pump(500)
             ink, body = island.foreground, island.body
             self.assertTrue(island.open and ink.winfo_ismapped())
             self.assertTrue(ink.thumb.winfo_ismapped())
@@ -122,7 +122,7 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(body.get("1.0", "end-1c"), text)
             island.inside = island.at_edge = lambda: False
             island.leave()
-            pump(150)
+            pump(250)
             self.assertEqual(island.phase, "hidden")
             self.assertFalse(ink.winfo_ismapped())
 
@@ -176,7 +176,7 @@ class PreferencesTests(unittest.TestCase):
                 self.assertEqual(visited, [True])
                 self.assertFalse(island.busy)
 
-            pump(650)
+            pump(790)
             self.assertTrue(island.open)
             defaults = island.display
             native = island.backdrop.visible
@@ -237,11 +237,12 @@ class PreferencesTests(unittest.TestCase):
             pump(600)
             self.assertEqual(island.phase, "preview")
             self.assertFalse(island.backdrop.visible)
-            while not island.card.winfo_ismapped() and time.monotonic() - start < 1.5:
+            while (not island.card.winfo_ismapped() or island.anim_job) and time.monotonic() - start < 1.5:
                 pump(15)
             self.assertTrue(island.open)
+            self.assertIsNone(island.anim_job)
             self.assertGreaterEqual(time.monotonic() - start, .85)
-            pump(100)
+            pump(40)
             self.assertTrue(island.foreground.winfo_ismapped())
             self.assertEqual(island.foreground.winfo_geometry(), root.winfo_geometry())
             self.assertAlmostEqual(root.attributes("-alpha"), .45 * (.72 if native else 1), delta=.01)
@@ -263,12 +264,12 @@ class PreferencesTests(unittest.TestCase):
             pump(710)
             self.assertTrue(island.open)
             island.pin()
-            pump(810)
+            pump(945)
             self.assertFalse(island.open)
             self.assertFalse(island.foreground.winfo_ismapped())
             self.assertFalse(island.backdrop.visible)
             cursor[1] = 1
-            pump(1100)
+            pump(1230)
             self.assertTrue(island.open)
 
             def reset(dialog):

@@ -20,6 +20,8 @@ namespace IslandNote
             StorageTests.Run();
             Console.WriteLine("PASS link parser and storage");
             using (var stream = Layout()) Island.CheckWindow(stream);
+            using (var stream = Layout()) Island.CheckFeatures(stream);
+            Console.WriteLine("PASS WPF fullscreen guard, motion, shortcut capture and list search");
             Console.WriteLine("PASS WPF four-edge docking, side hints, dwell, pass-through, editing, links, pin, scroll, settings and restart");
         }
 
@@ -179,11 +181,13 @@ namespace IslandNote
             Pump(300);
             Expect(expanded && !leave.IsEnabled, "coming back cancels close");
             cursor = new Point(-10, -10);
-            Pump(730);
+            Pump(920);
             Expect(!expanded && !IsVisible, "custom close delay elapsed");
             var right = new Point(Width - 1, 1);
             cursorPosition = delegate { return right; };
-            Pump(95);
+            Pump(80);
+            Expect(!mini.IsVisible && !expanded, "high-speed arrival pauses before preview");
+            Pump(155);
             Expect(mini.IsVisible && Math.Abs(anchor.X - (Width - SmallWidth) / 2) < 1, "right preview");
             Pump(170);
             Expect(expanded, "custom hover applied");
@@ -201,8 +205,10 @@ namespace IslandNote
             Pump(90);
             Expect(expanded && !leave.IsEnabled, "pin overrides immediate close");
             SetPin(false);
-            Pump(95);
-            Expect(!expanded && !IsVisible, "zero delay closes immediately");
+            Pump(65);
+            Expect(!expanded, "zero delay starts closing immediately");
+            Pump(260);
+            Expect(!IsVisible, "collapse animation ended");
             CenterIsland();
             saved = store.LoadSettings(0);
             Expect(saved.Position == 50 && saved.Width == 600 && saved.Height == 400 &&
@@ -238,7 +244,7 @@ namespace IslandNote
             Expect(Left + Width == area.Right && Top == area.Top + 300 &&
                 new Storage(folder).LoadSettings(.1).Edge == "right", "saved right edge");
             SetPin(false);
-            Pump(100);
+            Pump(310);
             Expect(!expanded && IsVisible && sideHint.IsVisible && !hit.IsVisible &&
                 sideHint.ActualWidth == HintWidth && sideHint.ActualHeight == HintHeight, "right hint only");
             Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) != 0, "hint passes clicks through");
@@ -246,13 +252,13 @@ namespace IslandNote
             Pump(80);
             Expect(!hover.IsEnabled && sideHint.IsVisible, "outside hint does not trigger");
             cursor = new Point(Width - 1, (Height - HintHeight) * .75 + 1);
-            Pump(80);
+            Pump(220);
             Expect(hover.IsEnabled && mini.IsVisible && !sideHint.IsVisible, "right edge preview");
             cursor = new Point(-1, -1);
             Pump(80);
             Expect(!expanded && !hover.IsEnabled && sideHint.IsVisible, "quick pass restores hint");
             cursor = new Point(Width - 1, (Height - HintHeight) * .75 + HintHeight - 1);
-            Pump(335);
+            Pump(440);
             Expect(expanded && !sideHint.IsVisible && panel.IsVisible && (GetStyle(hwnd, ExtendedStyle) & TransparentStyle) == 0,
                 "right edge dwell expands");
             SetPin(true);
@@ -289,10 +295,10 @@ namespace IslandNote
                 "left snap and persist on release");
             cursor = new Point(-10, -10);
             SetPin(false);
-            Pump(90);
+            Pump(310);
             Expect(!expanded && sideHint.IsVisible && sideHint.TranslatePoint(new Point(), root).X == 0, "left hint");
             cursor = new Point(0, Height / 2);
-            Pump(355);
+            Pump(440);
             Expect(expanded, "left edge dwell");
             SetPin(true);
             press();
@@ -302,10 +308,10 @@ namespace IslandNote
                 "bottom snap avoids taskbar");
             cursor = new Point(-10, -10);
             SetPin(false);
-            Pump(90);
+            Pump(310);
             Expect(!IsVisible && !sideHint.IsVisible, "bottom hides completely");
             cursor = new Point(Width / 2, Height - 1);
-            Pump(350);
+            Pump(440);
             Expect(expanded, "bottom dwell expands");
             SetPin(true);
             press();
@@ -340,6 +346,7 @@ namespace IslandNote
                     Expect(restart.Left + restart.Width == area.Right && restart.Top == area.Top + 100,
                         "unplugged external falls back to primary");
                     restart.displays = new[] { secondary, primary };
+                    restart.fullscreen = delegate { return false; };
                     restart.cursorPosition = delegate { return new Point(-10, -10); };
                     restart.PositionWindow();
                     restart.Topmost = false;
@@ -366,6 +373,7 @@ namespace IslandNote
             try
             {
                 w.Left = -30000;
+                w.fullscreen = delegate { return false; };
                 w.Top = -30000;
                 w.Topmost = false;
                 w.Show();
@@ -386,11 +394,11 @@ namespace IslandNote
                 Pump(400);
                 Expect(!w.IsVisible && !w.expanded, "quick pass cancels the dwell");
                 cursor = edge;
-                Pump(140);
+                Pump(245);
                 cursor = new Point(w.Width / 2, 24);
                 Pump(90);
                 Expect(w.mini.IsVisible && !w.expanded, "shorter than dwell");
-                Pump(375);
+                Pump(545);
                 Expect((GetStyle(hwnd, ExtendedStyle) & TransparentStyle) == 0, "expanded panel accepts clicks");
                 Expect(w.panel.IsVisible && w.Btn("Paste").IsVisible, "empty state");
                 w.Snapshot("work/empty.png");
@@ -431,7 +439,7 @@ namespace IslandNote
                 Pump(410);
                 Expect(w.expanded, "retain while menu is open");
                 w.menuOpen = false;
-                Pump(470);
+                Pump(650);
                 Expect(!w.expanded && !w.IsVisible, "hide after pointer leaves");
                 w.Reveal();
                 Pump(270);

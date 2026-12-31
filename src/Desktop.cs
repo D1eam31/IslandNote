@@ -118,21 +118,12 @@ namespace IslandNote
             menu.Items.Add(item);
         }
 
-        void ShowList()
-        {
-            var menu = PopupAt(Btn("Index"));
-            for (int i = 0; i < book.Notes.Count; i++)
-            {
-                int index = i;
-                Option(menu, Caption(book.Notes[i]), delegate { SelectNote(index); }, index == book.Selected);
-            }
-            menu.IsOpen = true;
-        }
-
         void ShowTools()
         {
             var menu = PopupAt(Btn("More"));
+            Option(menu, "便签列表与搜索    Ctrl+F", ShowList);
             Option(menu, "显示设置…", ShowSettings);
+            menu.Items.Add(HotkeyMenu());
             menu.Items.Add(new Separator());
             Option(menu, "重命名", delegate { Edit(true); });
             Option(menu, "从剪贴板新建", PasteNote);
@@ -146,9 +137,11 @@ namespace IslandNote
 
         public void SetupTray()
         {
+            SourceInitialized += delegate { SetupHotkey(); };
             icon = System.Drawing.Icon.ExtractAssociatedIcon(ExePath);
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("展开并固定", null, delegate { Reveal(); });
+            menu.Items.Add("便签列表与搜索", null, delegate { Reveal(); ShowList(); });
             menu.Items.Add("显示设置…", null, delegate { Expand(); ShowSettings(); });
             menu.Items.Add("新建便签", null, delegate { Reveal(); NewNote(); });
             menu.Items.Add("恢复居中", null, delegate { CenterIsland(); });

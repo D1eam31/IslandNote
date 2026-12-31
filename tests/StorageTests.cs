@@ -26,6 +26,13 @@ namespace IslandNote
                 string config = Path.Combine(folder, "settings.json");
                 File.WriteAllText(config, "{\"position\":28.5,\"width\":520,\"height\":380,\"hover_ms\":650}");
                 var settings = store.LoadSettings(.5);
+                Check(settings.Hotkey == "Alt+V", "legacy shortcut default");
+                foreach (string key in new[] { "Alt+V", "Ctrl+Alt+V", "off" })
+                {
+                    store.SaveSettings(new DisplaySettings { Hotkey = key });
+                    Check(store.LoadSettings(.5).Hotkey == key, "persist shortcut");
+                }
+                Check(new DisplaySettings { Hotkey = "unknown" }.Normalized().Hotkey == "off", "unknown shortcut stays disabled");
                 Check(settings.Position == 28.5 && settings.Width == 520 && settings.Height == 380 &&
                     settings.HoverMs == 650 && settings.FontSize == 15 && settings.LineGap == 6 &&
                     settings.Transparency == 0 && settings.Blur == 55 && settings.LeaveMs == 300 && settings.Edge == "top", "pre-upgrade display settings");

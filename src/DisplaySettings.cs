@@ -23,6 +23,7 @@ namespace IslandNote
         [DataMember(Name = "transparency")] public int Transparency;
         [DataMember(Name = "blur")] public int Blur = 55;
         [DataMember(Name = "leave_ms")] public int LeaveMs = 300;
+        [DataMember(Name = "hotkey")] public string Hotkey = "Alt+V";
 
         // DataContractJsonSerializer skips field initializers. Older files have only
         // the four layout fields, and zero is a valid gap or close delay.
@@ -35,6 +36,7 @@ namespace IslandNote
             LineGap = defaults.LineGap;
             Blur = defaults.Blur;
             LeaveMs = defaults.LeaveMs;
+            Hotkey = defaults.Hotkey;
         }
 
         public double LineHeight { get { return Math.Ceiling(FontSize * 1.25) + LineGap; } }
@@ -45,6 +47,7 @@ namespace IslandNote
             return new DisplaySettings {
                 Edge = OnSide || Edge == "bottom" ? Edge : "top",
                 Monitor = Monitor ?? "",
+                Hotkey = Hotkey == "Alt+V" || Hotkey == "Ctrl+Alt+V" ? Hotkey : "off",
                 Position = Double.IsNaN(Position) ? 50 : Math.Min(100, Math.Max(0, Position)),
                 Width = Math.Min(1200, Math.Max(360, Width)),
                 Height = Math.Min(900, Math.Max(250, Height)),
@@ -98,7 +101,7 @@ namespace IslandNote
             internal readonly Button layoutTab, readingTab, reset, cancel, save;
             internal readonly UniformGrid edges = new UniformGrid { Columns = 4 };
             string edge;
-            readonly string monitor;
+            readonly string monitor, hotkey;
             internal Action<DisplaySettings> Preview;
             internal Action<DisplaySettings> Save;
 
@@ -106,6 +109,7 @@ namespace IslandNote
             {
                 Owner = owner;
                 monitor = initial.Monitor;
+                hotkey = initial.Hotkey;
                 Title = "显示设置";
                 ShowInTaskbar = false;
                 Topmost = owner.Topmost;
@@ -215,7 +219,7 @@ namespace IslandNote
 
             DisplaySettings Values()
             {
-                return new DisplaySettings { Monitor = monitor, Edge = edge, Position = position.Value, Width = (int)width.Value,
+                return new DisplaySettings { Monitor = monitor, Hotkey = hotkey, Edge = edge, Position = position.Value, Width = (int)width.Value,
                     Height = (int)height.Value, HoverMs = (int)hoverMs.Value, LeaveMs = (int)leaveMs.Value,
                     FontSize = (int)fontSize.Value, LineGap = (int)lineGap.Value, Transparency = (int)transparency.Value,
                     Blur = (int)blur.Value };

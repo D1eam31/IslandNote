@@ -24,6 +24,7 @@ class Display:
     edge: str = "top"
     monitor: str = ""
     blur: int = 55
+    hotkey: str = "Alt+V"
 
     @property
     def vertical(self):
@@ -67,6 +68,9 @@ def bounded(values, bounds):
     result = {}
     for name, default in asdict(Display()).items():
         value = values.get(name)
+        if name == "hotkey":
+            result[name] = value if value in ("Alt+V", "Ctrl+Alt+V", "off") else default
+            continue
         if name == "monitor":
             result[name] = value if isinstance(value, str) and len(value) <= 32 else default
             continue
@@ -285,7 +289,7 @@ class SettingsDialog(tk.Toplevel):
         self.wait_window()
 
     def current(self):
-        return Display(edge=self.edge.get(), monitor=self.original.monitor,
+        return Display(edge=self.edge.get(), monitor=self.original.monitor, hotkey=self.original.hotkey,
                        **{key: control.value for key, control in self.controls.items()})
 
     def changed(self):
