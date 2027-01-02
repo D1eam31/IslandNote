@@ -28,6 +28,27 @@ Python 版可以用指向 `pythonw.exe` 的 Windows 快捷方式启动，在其�
 5. 用「＋」新建便签，底部箭头切换。长文可以滚动，重新展开时会恢复阅读位置。
 6. 右上角「…」可以删除当前便签、选择开机启动或退出。开机启动默认关闭，开启后只为当前 Windows 用户设置。移动程序前请关闭该选项，移动后再按需开启。
 
+### Markdown 排版
+
+直接粘贴或输入 Markdown。点「完成」或按 **Ctrl+Enter** 查看排版。编辑、搜索、复制全文、保存和备份都使用原文。
+
+```markdown
+## 组会准备
+> 先整理 **实验数据**，再更新报告。
+
+- [x] 整理表格
+- [ ] 阅读 [参考资料](https://example.org/)
+
+| 项目 | 进度 |
+| --- | --- |
+| 基线 | 完成 |
+```
+
+- 两版都支持一到六级井号标题、粗体、斜体、删除线、行内代码、围栏代码块、引用、分隔线、有序和无序列表、任务列表、网页链接及简单表格（最多 12 列）。任务状态通过编辑 `[ ]` 和 `[x]` 更改。
+- Python 桌面版编辑时会显示当前行的标记，其他行预览常用行内格式，还可用 `==重点==` 高亮。通过「…」→「Markdown 渲染」可切换纯文本显示，设置对全部便签生效。WPF 版编辑时显示源码。
+- 链接只在阅读时打开，指向 HTTP 或 HTTPS。图片和 HTML 不会自动加载或执行。当前不支持公式、流程图或完整的 Markdown 扩展语法。
+- 较长的便签优先保证输入响应。Python 版超过 48,000 字符时仅在完成编辑后排版。两版对超长或标记过密的内容会部分或全部显示原文。
+
 ### 快速收藏和全文搜索
 
 - 复制文字后按 **Alt+V** 即可存为新便签，无需切换应用。编辑中的草稿会保留。空白文字和图片不会生成便签。收藏提示不包含正文。
@@ -110,7 +131,7 @@ Python 版从指针停稳开始计算悬停时间，WPF 版从出现标题胶囊
 
 ### Python 便携模式与版本恢复
 
-保留 python 目录内的 IslandNote.pyw、backup.py、backdrop.py、display_settings.py、desktop.py 和 note_browser.py。在 python 目录的上一级创建 IslandNote.portable 标记文件，即可使用便携模式。切换前先退出程序并迁移原有的 notes.json 和已有的 settings.json。
+保留 python 目录内的 IslandNote.pyw、backup.py、backdrop.py、display_settings.py、desktop.py、note_browser.py、markdown_view.py 和 md_inline.py。在 python 目录的上一级创建 IslandNote.portable 标记文件，即可使用便携模式。切换前先退出程序并迁移原有的 notes.json 和已有的 settings.json。
 
 - 首次保存时备份。之后在启动和每个整点检查，文件有变化才保存，每个自然小时最多生成一份自动备份。
 - 「…」菜单提供「立即备份」「打开备份文件夹」「从备份恢复…」。恢复会替换全部便签，删除和恢复前会备份已保存的当前数据。

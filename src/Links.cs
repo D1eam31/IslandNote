@@ -64,13 +64,23 @@ namespace IslandNote
                 if (address.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
                     address = "https://" + address;
 
-                Uri target;
-                if (Uri.TryCreate(address, UriKind.Absolute, out target) &&
-                    (target.Scheme == Uri.UriSchemeHttp || target.Scheme == Uri.UriSchemeHttps) &&
-                    target.Host.Length > 0 && target.UserInfo.Length == 0 &&
-                    target.HostNameType != UriHostNameType.Basic)
-                    yield return new WebLink(start, length, target);
+                Uri target = WebTarget(address);
+                if (target != null) yield return new WebLink(start, length, target);
             }
+        }
+
+        internal static Uri WebTarget(string address)
+        {
+            if (address.Length > 32768 || !(address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) return null;
+            foreach (char c in address)
+                if (Char.IsWhiteSpace(c) || Char.IsControl(c) || Char.GetUnicodeCategory(c) == UnicodeCategory.Format ||
+                    c == '\\' || c == '<' || c == '>' || c == '"') return null;
+            Uri target;
+            return Uri.TryCreate(address, UriKind.Absolute, out target) &&
+                (target.Scheme == Uri.UriSchemeHttp || target.Scheme == Uri.UriSchemeHttps) &&
+                target.Host.Length > 0 && target.UserInfo.Length == 0 && target.HostNameType != UriHostNameType.Basic
+                ? target : null;
         }
     }
 }

@@ -38,12 +38,15 @@ class PreferencesTests(unittest.TestCase):
             for raw, expected in ((-1, 0), (True, 55), (None, 55), (187, 100), (71, 71)):
                 path.write_text(json.dumps({"blur": raw}))
                 self.assertEqual(display.load(path, bounds).blur, expected)
-            prefs = display.Display(23, 500, 300, 700, 18, 0, 55, 0, blur=0)
+            for raw, expected in ((False, False), (True, True), (0, True), ("off", True)):
+                path.write_text(json.dumps({"markdown": raw}))
+                self.assertIs(display.load(path, bounds).markdown, expected)
+            prefs = display.Display(23, 500, 300, 700, 18, 0, 55, 0, blur=0, markdown=False)
             prefs.save(path)
             self.assertEqual(display.load(path, bounds), prefs)
             self.assertEqual(set(json.loads(path.read_text())), {
                 "position", "width", "height", "dwell_ms", "font_size", "line_gap",
-                "transparency", "leave_ms", "edge", "monitor", "blur", "hotkey"})
+                "transparency", "leave_ms", "edge", "monitor", "blur", "hotkey", "markdown"})
 
     def test_relative_anchor_keeps_capsule_inside_panel(self):
         for position in range(101):

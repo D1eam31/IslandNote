@@ -19,6 +19,7 @@ namespace IslandNote
         readonly Storage store;
         readonly Notebook book;
         readonly Action<Uri> openLink;
+        Action<string> copyText = Clipboard.SetText;
         readonly DispatcherTimer saveTimer = Timer(380), toastTimer = Timer(2000);
         bool editing, syncing, dirty, saveError, modal;
         int links, renderId;
@@ -126,36 +127,32 @@ namespace IslandNote
             TextBlock.SetLineHeight(editor, preferences.LineHeight);
             reader.Document.FontSize = preferences.FontSize;
             reader.Document.LineHeight = preferences.LineHeight;
+            Markdown.SizeHeadings(reader.Document);
         }
 
-        // Plain text only. Link ranges refer to the exact pasted string, including CRLFs.
+        // Rendering never changes the source used by editing, search, storage and full copy.
         FlowDocument Document(string text)
         {
             var doc = new FlowDocument { PagePadding = new Thickness(0), FontSize = preferences.FontSize,
                 LineHeight = preferences.LineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                 FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI"), Foreground = new SolidColorBrush(Color.FromRgb(228,231,237)) };
-            var p = new Paragraph { Margin = new Thickness(0) };
-            int offset = 0;
             links = 0;
-            foreach (WebLink match in Links.Find(text))
-            {
-                if (match.Start > offset) p.Inlines.Add(new Run(text.Substring(offset, match.Start - offset)));
-                Uri url = match.Target;
-                var link = new Hyperlink(new Run(text.Substring(match.Start, match.Length))) {
-                    Foreground = (Brush)root.Resources["Mint"], Cursor = Cursors.Hand, ToolTip = url.AbsoluteUri
-                };
-                link.Click += delegate(object s, RoutedEventArgs e) {
-                    e.Handled = true;
-                    try { openLink(url); }
-                    catch (Exception) { Toast("无法打开，请检查默认浏览器"); }
-                };
-                p.Inlines.Add(link);
-                offset = match.Start + match.Length;
-                links++;
-            }
-            if (offset < text.Length) p.Inlines.Add(new Run(text.Substring(offset)));
-            doc.Blocks.Add(p);
+            new Markdown((Brush)root.Resources["Mint"], WebAnchor).Render(doc, text);
             return doc;
+        }
+
+        Hyperlink WebAnchor(string label, Uri url)
+        {
+            var link = new Hyperlink(new Run(label)) {
+                Foreground = (Brush)root.Resources["Mint"], Cursor = Cursors.Hand, ToolTip = url.AbsoluteUri
+            };
+            link.Click += delegate(object s, RoutedEventArgs e) {
+                e.Handled = true;
+                try { openLink(url); }
+                catch (Exception) { Toast("无法打开，请检查默认浏览器"); }
+            };
+            links++;
+            return link;
         }
 
         bool restoring;
@@ -272,7 +269,7 @@ namespace IslandNote
         void CopyNote()
         {
             if (Current.Body.Length == 0) return;
-            try { Clipboard.SetText(Current.Body); Toast("已复制全文"); }
+            try { copyText(Current.Body); Toast("已复制全文"); }
             catch (Exception) { Toast("暂时无法复制"); }
         }
 

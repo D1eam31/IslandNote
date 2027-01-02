@@ -19,6 +19,8 @@ namespace IslandNote
             LinkTests.Run();
             StorageTests.Run();
             Console.WriteLine("PASS link parser and storage");
+            using (var stream = Layout()) Island.CheckMarkdown(stream);
+            Console.WriteLine("PASS Markdown rendering, original text and link safety");
             using (var stream = Layout()) Island.CheckWindow(stream);
             using (var stream = Layout()) Island.CheckFeatures(stream);
             Console.WriteLine("PASS WPF fullscreen guard, motion, shortcut capture, search, pins, order, categories and tags");
@@ -413,8 +415,7 @@ namespace IslandNote
                 Pump(120);
                 Expect(w.links == 2 && !w.editing && !w.dirty, "save and detect hyperlinks");
                 w.Snapshot("work/preview.png");
-                var p = (Paragraph)w.reader.Document.Blocks.FirstBlock;
-                var link = p.Inlines.OfType<Hyperlink>().First();
+                var link = w.reader.Document.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines.OfType<Hyperlink>()).First();
                 link.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
                 Expect(launched != null && launched.AbsoluteUri == "https://example.org/notes?q=1&v=2", "web target");
                 w.ClickButton("New");

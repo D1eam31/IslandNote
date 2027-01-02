@@ -1,4 +1,5 @@
 """IslandNote for Windows. Python/Tk and a local backup module, standard library only."""
+from bisect import bisect_right
 from datetime import datetime, timedelta
 from dataclasses import replace
 import ctypes
@@ -21,6 +22,7 @@ import desktop
 from backdrop import Backdrop
 import display_settings as display
 from note_browser import NoteBrowser, LabelEditor
+from markdown_view import Markdown
 
 
 BG, FG, SUB = "#182232", "#f6faff", "#b7c7dc"
@@ -384,6 +386,7 @@ class Island:
         self.canvas.pack(fill="both", expand=True)
         self.card = tk.Frame(root, bg=SHELL)
         self.build()
+        self.markdown = Markdown(self, links)
         root.bind("<Configure>", self.sync_glass, add="+")
         root.bind("<FocusIn>", self.sync_glass, add="+")
         self.style_body()
@@ -405,6 +408,7 @@ class Island:
 
     def stop_jobs(self, event):
         if event.widget is self.root:
+            self.markdown.cancel()
             if self.capture_key:
                 self.capture_key.close()
             self.backdrop.disable()
@@ -525,6 +529,7 @@ class Island:
         # spacing2 applies to soft wraps, spacing3 + spacing1 to explicit newlines.
         self.body.configure(font=self.font(self.display.font_size), spacing1=gap//2,
                             spacing2=gap, spacing3=gap-gap//2)
+        self.markdown.configure()
 
     @property
     def translucent(self):
@@ -1035,8 +1040,9 @@ class Island:
                             highlightthickness=0, undo=True, maxundo=100, yscrollcommand=self.scrolled)
         self.body.tag_configure("link", foreground=ACCENT, underline=True)
         self.body.tag_configure("found", background="#865b21", foreground="#fff1be")
-        self.body.tag_bind("link", "<Enter>", lambda e: self.body.configure(cursor="hand2"))
-        self.body.tag_bind("link", "<Leave>", lambda e: self.body.configure(cursor="xterm"))
+        self.body.tag_bind("link", "<Enter>", self.hover_link)
+        self.body.tag_bind("link", "<Motion>", self.hover_link)
+        self.body.tag_bind("link", "<Leave>", self.leave_link)
         self.body.tag_bind("link", "<Button-1>", self.click_link)
         self.body.bind("<Control-Return>", lambda e: self.finish())
         self.body.bind("<Control-Tab>", lambda e: self.step(1))
@@ -1067,6 +1073,9 @@ class Island:
                                command=lambda: self.root.after_idle(self.browse))
         self.popup.add_command(label="分类与标签…",
                                command=lambda: self.root.after_idle(self.browse, None, True))
+        self.render_markdown = tk.BooleanVar(self.root, self.display.markdown)
+        self.popup.add_checkbutton(label="Markdown 渲染", variable=self.render_markdown,
+                                   command=self.toggle_markdown)
         self.popup.add_separator()
         self.popup.add_command(label="重命名", command=lambda: self.edit(True))
         self.popup.add_command(label="从剪贴板新建", command=self.paste)
@@ -1232,8 +1241,9 @@ class Island:
             if browser.query_text:
                 match = re.search(re.escape(browser.query_text), self.note["body"], re.IGNORECASE)
                 if match:
-                    start = f"1.0+{match.start()}c"
-                    self.body.tag_add("found", start, f"1.0+{match.end()}c")
+                    a, b = self.markdown.layout.match(*match.span())
+                    start = f"1.0+{a}c"
+                    self.body.tag_add("found", start, f"1.0+{b}c")
                     self.body.see(start)
                     self.refresh_foreground()
             self.hold_until = time.monotonic() + 1.5
@@ -1275,6 +1285,22 @@ class Island:
                 self.note["offset"] = value
                 self.changed()
 
+    def toggle_markdown(self):
+        prefs = replace(self.display, markdown=self.render_markdown.get())
+        try:
+            prefs.save(self.settings_path)
+        except OSError:
+            self.render_markdown.set(self.display.markdown)
+            self.toast("渲染设置未保存")
+            return
+        self.remember()
+        self.display = prefs
+        if self.editing:
+            self.markdown.live()
+        else:
+            self.read()
+        self.toast("Markdown 渲染已开启" if prefs.markdown else "已切换到纯文本")
+
     def read(self):
         self.editing = False
         self.title.set(self.note["title"])
@@ -1285,15 +1311,8 @@ class Island:
         self.edit_button.configure(text=" 编辑 ")
         text = self.note["body"]
         self.body.configure(state="normal", cursor="xterm")
-        self.body.delete("1.0", "end")
-        self.body.insert("1.0", text)
-        self.body.edit_reset()
-        self.body.edit_modified(False)
-        self.targets = {}
-        for a, b, url in links(text):
-            start = self.body.index(f"1.0+{a}c")
-            self.body.tag_add("link", start, f"1.0+{b}c")
-            self.targets[start] = url
+        self.targets = self.markdown.read(text)
+        self.link_starts = [tuple(map(int, key.split("."))) for key in self.targets]
         self.body.configure(state="disabled")
         if text:
             self.empty.grid_remove()
@@ -1304,12 +1323,34 @@ class Island:
             self.empty.grid(row=0, column=0)
         self.update_status()
 
-    def click_link(self, event):
+    def link_at(self, event):
         idx = self.body.index(f"@{event.x},{event.y}")
         span = self.body.tag_prevrange("link", f"{idx}+1c")
         if span and self.body.compare(idx, "<", span[1]) and span[0] in self.targets:
+            # Tk merges adjacent ranges of the same tag. Resolve the clicked label.
+            index = bisect_right(self.link_starts, tuple(map(int, idx.split(".")))) - 1
+            line, column = self.link_starts[index]
+            return self.targets[f"{line}.{column}"]
+
+    def hover_link(self, event):
+        self.body.configure(cursor="hand2")
+        url = self.link_at(event)
+        if url and not self.error:
+            host = urlsplit(url).hostname
+            if self.status.cget("text") != host:
+                self.cancel("toast_job")
+                self.status.configure(text=host)
+                self.refresh_foreground()
+
+    def leave_link(self, event):
+        self.body.configure(cursor="xterm")
+        self.update_status()
+
+    def click_link(self, event):
+        url = self.link_at(event)
+        if url:
             try:
-                if not webbrowser.open(self.targets[span[0]]):
+                if not webbrowser.open(url):
                     self.toast("请检查默认浏览器")
             except (webbrowser.Error, OSError):
                 self.toast("无法打开网页")
@@ -1324,9 +1365,8 @@ class Island:
             self.empty.grid_remove()
             self.body.grid(row=0, column=0, sticky="nsew")
             self.body.configure(state="normal")
-            self.body.tag_remove("link", "1.0", "end")
             self.body.tag_remove("found", "1.0", "end")
-            self.body.mark_set("insert", "end-1c")
+            self.markdown.edit(self.note["body"])
             self.edit_button.configure(text=" 完成 ")
             self.update_status()
         if heading:
@@ -1339,6 +1379,7 @@ class Island:
         if self.body.edit_modified():
             self.body.edit_modified(False)
             if self.editing:
+                self.markdown.schedule()
                 self.changed()
 
     def snapshot(self):
